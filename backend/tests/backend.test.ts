@@ -55,6 +55,7 @@ import {
   normalizeSubtitlePreset,
   renderVideoWithFfmpeg,
   resolveOutputDimensions,
+  resolveSceneTransitionStyle,
 } from '../src/services/ffmpegRenderer.js';
 import {
   VIDEO_VISUAL_INSTRUCTIONS_END,
@@ -1283,6 +1284,68 @@ test('renderVideoWithFfmpeg succeeds in low-memory RENDER mode across 7 cuts wit
     } else {
       process.env.RENDER = prevRender;
     }
+    await fs.rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveSceneTransitionStyle varies transitions cleanly across consecutive cuts and renders mixed image+video clips with zero duration drift', async () => {
+  const hints = ['punch', 'slide', 'slide', 'zoom', 'flash', 'cut', 'fade'];
+  const resolved: string[] = [];
+  let prev: ReturnType<typeof resolveSceneTransitionStyle> | null = null;
+  for (let i = 0; i < hints.length; i++) {
+    const next = resolveSceneTransitionStyle(hints[i], i, 'viral_fast', prev);
+    if (prev) {
+      assert.notEqual(next, prev, `Consecutive scene ${i} repeated transition ${next}`);
+    }
+    resolved.push(next);
+    prev = next;
+  }
+  assert.ok(new Set(resolved).size >= 5, `Expected >= 5 distinct transitions, got ${resolved.join(',')}`);
+
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'autotube_trans_'));
+  try {
+    const imgPath = path.join(workDir, 'img.jpg');
+    const vidPath = path.join(workDir, 'vid.mp4');
+    const narPath = path.join(workDir, 'nar.wav');
+    await execFileAsync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'testsrc2=size=360x640:duration=1', '-frames:v', '1', imgPath,
+    ]);
+    await execFileAsync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'testsrc2=size=360x640:duration=2:rate=30', '-c:v', 'libx264', '-preset', 'ultrafast', '-an', vidPath,
+    ]);
+    await execFileAsync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=8', '-ac', '1', '-ar', '24000', narPath,
+    ]);
+
+    const out = await renderVideoWithFfmpeg({
+      workDir,
+      clips: [
+        { sceneNumber: 1, localMediaPath: imgPath, mediaType: 'image', durationSec: 1.6, subtitleText: 'Hook beat one', transition: 'punch' },
+        { sceneNumber: 2, localMediaPath: vidPath, mediaType: 'video', durationSec: 1.6, subtitleText: 'Whip slide left', transition: 'slide_left' },
+        { sceneNumber: 3, localMediaPath: imgPath, mediaType: 'image', durationSec: 1.6, subtitleText: 'Whip slide right', transition: 'slide_right' },
+        { sceneNumber: 4, localMediaPath: vidPath, mediaType: 'video', durationSec: 1.6, subtitleText: 'Vertical rise up', transition: 'slide_up' },
+        { sceneNumber: 5, localMediaPath: vidPath, mediaType: 'video', durationSec: 1.6, subtitleText: 'Camera flash finale', transition: 'flash' },
+      ],
+      narrationAudioPath: narPath,
+      totalNarrationDurationSec: 8,
+      format: '9:16',
+      qualityPreset: '720p',
+      subtitleStyle: {
+        enabled: true,
+        burnIn: true,
+        preset: 'mrbeast',
+        fontSize: 44,
+        primaryColor: '#FFFFFF',
+        outlineColor: '#000000',
+        position: 'bottom_safe',
+      },
+      editingPace: 'viral_fast',
+      colorGrade: 'vibrant',
+    });
+
+    assert.ok(out.fileSizeBytes > 10_000);
+    assert.ok(out.durationSec >= 7.6 && out.durationSec <= 8.4, `Expected ~8.0s, got ${out.durationSec}`);
+  } finally {
     await fs.rm(workDir, { recursive: true, force: true });
   }
 });

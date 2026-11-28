@@ -32,6 +32,95 @@ export type SubtitlePresetId =
 
 export type EditingPacePreset = 'viral_fast' | 'balanced' | 'cinematic';
 export type ColorGradePreset = 'vibrant' | 'dark_moody' | 'teal_orange' | 'clean';
+export type SceneTransitionEffect =
+  | 'punch'
+  | 'slide_left'
+  | 'slide_right'
+  | 'slide_up'
+  | 'zoom'
+  | 'flash'
+  | 'fade';
+
+const VIRAL_TRANSITION_CYCLE: SceneTransitionEffect[] = [
+  'slide_left',
+  'punch',
+  'slide_right',
+  'zoom',
+  'flash',
+  'slide_up',
+];
+
+const BALANCED_TRANSITION_CYCLE: SceneTransitionEffect[] = [
+  'slide_left',
+  'zoom',
+  'slide_right',
+  'fade',
+  'punch',
+  'slide_up',
+];
+
+const CINEMATIC_TRANSITION_CYCLE: SceneTransitionEffect[] = [
+  'fade',
+  'zoom',
+  'slide_left',
+  'fade',
+  'slide_right',
+];
+
+/**
+ * Resolves a distinct, frame-exact visual transition for every scene cut so consecutive
+ * shots switch dynamically (whip slides, zoom punch, surge, camera flash, or smooth fade)
+ * without ever shifting audio/subtitle alignment.
+ */
+export function resolveSceneTransitionStyle(
+  rawTransition: string | undefined,
+  sceneIndex: number,
+  pace: EditingPacePreset,
+  prevEffect?: SceneTransitionEffect | null
+): SceneTransitionEffect {
+  if (sceneIndex === 0) {
+    return pace === 'cinematic' ? 'fade' : 'punch';
+  }
+  const normalized = (rawTransition || '').trim().toLowerCase();
+  const cycle =
+    pace === 'viral_fast'
+      ? VIRAL_TRANSITION_CYCLE
+      : pace === 'cinematic'
+        ? CINEMATIC_TRANSITION_CYCLE
+        : BALANCED_TRANSITION_CYCLE;
+
+  let chosen: SceneTransitionEffect;
+  if (normalized === 'slide_left' || normalized === 'swipe_left') {
+    chosen = 'slide_left';
+  } else if (normalized === 'slide_right' || normalized === 'swipe_right') {
+    chosen = 'slide_right';
+  } else if (normalized === 'slide_up' || normalized === 'swipe_up') {
+    chosen = 'slide_up';
+  } else if (normalized === 'slide' || normalized === 'swipe' || normalized === 'whip') {
+    const slideVariants: SceneTransitionEffect[] = ['slide_left', 'slide_right', 'slide_up'];
+    chosen = slideVariants[sceneIndex % slideVariants.length];
+  } else if (normalized === 'punch') {
+    chosen = 'punch';
+  } else if (normalized === 'flash') {
+    chosen = 'flash';
+  } else if (normalized === 'zoom') {
+    chosen = 'zoom';
+  } else if (normalized === 'fade' || normalized === 'dip') {
+    chosen = 'fade';
+  } else {
+    chosen = cycle[(sceneIndex - 1) % cycle.length];
+  }
+
+  // Prevent monotonous back-to-back identical transitions on consecutive cuts
+  if (prevEffect && chosen === prevEffect) {
+    const idxInCycle = cycle.indexOf(chosen);
+    chosen = cycle[(idxInCycle + 1 + sceneIndex) % cycle.length];
+    if (chosen === prevEffect) {
+      chosen = cycle[(idxInCycle + 2) % cycle.length];
+    }
+  }
+  return chosen;
+}
 
 export interface SubtitleStyleConfig {
   enabled: boolean;
@@ -812,6 +901,7 @@ export async function renderVideoWithFfmpeg(
   let renderedFrames = 0;
   const totalTargetFrames = Math.max(scaledClips.length, Math.round(targetTotal * fps));
 
+  let prevTransitionEffect: SceneTransitionEffect | null = null;
   for (let idx = 0; idx < scaledClips.length; idx++) {
     const clip = scaledClips[idx];
     if (idx > 0) {
@@ -837,38 +927,75 @@ export async function renderVideoWithFfmpeg(
       `seg_${String(clip.sceneNumber).padStart(3, '0')}.mp4`
     );
 
-    const transitionLower = (clip.transition || '').toLowerCase();
-    const useSubtleWhiteFlash =
-      pace === 'viral_fast' && idx > 0 && (transitionLower === 'flash' || idx % 3 === 0);
-    const useCinematicFade = pace === 'cinematic';
-    const fadeDur = useCinematicFade ? Math.min(0.18, exactClipDurationSec * 0.1) : 0;
+    const transitionEffect = resolveSceneTransitionStyle(
+      clip.transition,
+      idx,
+      pace,
+      prevTransitionEffect
+    );
+    prevTransitionEffect = transitionEffect;
+
+    // Ease-out transition window (4-8 frames = 0.13-0.27s) keeps cuts snappy with 0ms sync drift
+    const transFrames = Math.min(
+      pace === 'viral_fast' ? 7 : 9,
+      Math.max(3, Math.floor(clipFrames * 0.28))
+    );
+    const transSec = (transFrames / fps).toFixed(3);
+    const fadeDur = Math.min(0.18, Math.max(0.08, exactClipDurationSec * 0.12));
 
     if (clip.mediaType === 'image') {
       const frames = clipFrames;
       // Keep zoompan source frame close to output size to stay well under 512 MB RAM
-      const zpW = Math.ceil((width * 1.18) / 2) * 2;
-      const zpH = Math.ceil((height * 1.18) / 2) * 2;
-      // Snappy zoom-in / zoom-out punch on alternating image scenes
-      const zoomRange = pace === 'viral_fast' ? '0.16' : '0.12';
-      const zoomExpr =
-        idx % 2 === 0
-          ? `1.0+(${zoomRange}*on/${frames})`
-          : `1.16-(${zoomRange}*on/${frames})`;
-      const panXExpr =
-        idx % 3 === 1
-          ? `iw/2-(iw/zoom/2)+(on/${frames})*24-12`
-          : `iw/2-(iw/zoom/2)`;
+      const zpW = Math.ceil((width * 1.24) / 2) * 2;
+      const zpH = Math.ceil((height * 1.24) / 2) * 2;
+
+      let zoomExpr = `1.0+(0.14*on/${frames})`;
+      let panXExpr = `iw/2-(iw/zoom/2)`;
+      let panYExpr = `ih/2-(ih/zoom/2)`;
+
+      switch (transitionEffect) {
+        case 'punch':
+          zoomExpr = `1.04+0.22*pow(1-min(1,on/${transFrames}),3)+0.08*(on/${frames})`;
+          break;
+        case 'slide_left':
+          zoomExpr = `1.18+0.05*(on/${frames})`;
+          panXExpr = `iw/2-(iw/zoom/2)+(iw-iw/zoom)*0.48*pow(1-min(1,on/${transFrames}),3)`;
+          break;
+        case 'slide_right':
+          zoomExpr = `1.18+0.05*(on/${frames})`;
+          panXExpr = `iw/2-(iw/zoom/2)-(iw-iw/zoom)*0.48*pow(1-min(1,on/${transFrames}),3)`;
+          break;
+        case 'slide_up':
+          zoomExpr = `1.18+0.05*(on/${frames})`;
+          panYExpr = `ih/2-(ih/zoom/2)+(ih-ih/zoom)*0.48*pow(1-min(1,on/${transFrames}),3)`;
+          break;
+        case 'zoom':
+          zoomExpr = `1.00+0.18*pow(min(1,on/${frames}),0.85)`;
+          break;
+        case 'flash':
+          zoomExpr = `1.16-0.12*(on/${frames})`;
+          break;
+        case 'fade':
+        default:
+          zoomExpr =
+            idx % 2 === 0 ? `1.0+(0.12*on/${frames})` : `1.14-(0.12*on/${frames})`;
+          break;
+      }
+
       const filters = [
         `scale=${zpW}:${zpH}:force_original_aspect_ratio=increase`,
         `crop=${zpW}:${zpH}`,
-        `zoompan=z='${zoomExpr}':x='${panXExpr}':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`,
+        `zoompan=z='${zoomExpr}':x='${panXExpr}':y='${panYExpr}':d=${frames}:s=${width}x${height}:fps=${fps}`,
         gradeFilter,
       ];
-      if (useSubtleWhiteFlash) {
-        filters.push('fade=t=in:st=0:d=0.07:color=white@0.45');
-      } else if (useCinematicFade && fadeDur > 0.04) {
+      if (transitionEffect === 'flash' && idx > 0) {
+        filters.push('fade=t=in:st=0:d=0.10:color=white@0.65');
+      } else if (transitionEffect === 'fade' || pace === 'cinematic') {
         const fadeOutStart = Math.max(0, exactClipDurationSec - fadeDur);
-        filters.push(`fade=t=in:st=0:d=${fadeDur.toFixed(2)}`, `fade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeDur.toFixed(2)}`);
+        filters.push(
+          `fade=t=in:st=0:d=${fadeDur.toFixed(2)}`,
+          `fade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeDur.toFixed(2)}`
+        );
       }
       filters.push('format=yuv420p');
 
@@ -899,27 +1026,69 @@ export async function renderVideoWithFfmpeg(
       ]);
     } else {
       const durSafe = Math.max(0.25, exactClipDurationSec).toFixed(3);
-      // Dynamic punch-zoom motion on video clips as well so static shots feel high-energy
-      const zoomDelta = pace === 'viral_fast' ? 0.08 : 0.05;
-      const zoomScaleExpr =
-        idx % 2 === 0
-          ? `1.0+${zoomDelta}*min(1\\,t/${durSafe})`
-          : `${(1.0 + zoomDelta).toFixed(2)}-${zoomDelta}*min(1\\,t/${durSafe})`;
+      const filters: string[] = [];
 
-      const filters = [
-        `scale=${width}:${height}:force_original_aspect_ratio=increase`,
-        `crop=${width}:${height}`,
-        `fps=${fps}`,
-        'setpts=PTS-STARTPTS',
-        `scale=w='trunc(${width}*(${zoomScaleExpr})/2)*2':h='trunc(${height}*(${zoomScaleExpr})/2)*2':eval=frame`,
-        `crop=${width}:${height}:'(iw-ow)/2':'(ih-oh)/2'`,
-        gradeFilter,
-      ];
-      if (useSubtleWhiteFlash) {
-        filters.push('fade=t=in:st=0:d=0.07:color=white@0.45');
-      } else if (useCinematicFade && fadeDur > 0.04) {
+      if (
+        transitionEffect === 'slide_left' ||
+        transitionEffect === 'slide_right' ||
+        transitionEffect === 'slide_up'
+      ) {
+        // Static 1.22x overscale + smooth cubic ease-out crop whip-slide (fast, low RAM, zero drift)
+        const slideW = Math.ceil((width * 1.22) / 2) * 2;
+        const slideH = Math.ceil((height * 1.22) / 2) * 2;
+        const xExpr =
+          transitionEffect === 'slide_left'
+            ? `(iw-ow)/2+(iw-ow)*0.48*pow(1-min(1\\,t/${transSec})\\,3)`
+            : transitionEffect === 'slide_right'
+              ? `(iw-ow)/2-(iw-ow)*0.48*pow(1-min(1\\,t/${transSec})\\,3)`
+              : `(iw-ow)/2`;
+        const yExpr =
+          transitionEffect === 'slide_up'
+            ? `(ih-oh)/2+(ih-oh)*0.48*pow(1-min(1\\,t/${transSec})\\,3)`
+            : `(ih-oh)/2`;
+        filters.push(
+          `scale=${slideW}:${slideH}:force_original_aspect_ratio=increase`,
+          `crop=${slideW}:${slideH}`,
+          `fps=${fps}`,
+          'setpts=PTS-STARTPTS',
+          `crop=${width}:${height}:'${xExpr}':'${yExpr}'`,
+          gradeFilter
+        );
+      } else {
+        let zoomScaleExpr: string;
+        if (transitionEffect === 'punch') {
+          zoomScaleExpr = `1.03+0.20*pow(1-min(1\\,t/${transSec})\\,3)+0.05*min(1\\,t/${durSafe})`;
+        } else if (transitionEffect === 'zoom') {
+          zoomScaleExpr = `1.0+0.15*min(1\\,t/${durSafe})`;
+        } else if (transitionEffect === 'flash') {
+          zoomScaleExpr = `1.12-0.08*min(1\\,t/${durSafe})`;
+        } else {
+          const zoomDelta = pace === 'viral_fast' ? 0.08 : 0.05;
+          zoomScaleExpr =
+            idx % 2 === 0
+              ? `1.0+${zoomDelta}*min(1\\,t/${durSafe})`
+              : `${(1.0 + zoomDelta).toFixed(2)}-${zoomDelta}*min(1\\,t/${durSafe})`;
+        }
+
+        filters.push(
+          `scale=${width}:${height}:force_original_aspect_ratio=increase`,
+          `crop=${width}:${height}`,
+          `fps=${fps}`,
+          'setpts=PTS-STARTPTS',
+          `scale=w='trunc(${width}*(${zoomScaleExpr})/2)*2':h='trunc(${height}*(${zoomScaleExpr})/2)*2':eval=frame`,
+          `crop=${width}:${height}:'(iw-ow)/2':'(ih-oh)/2'`,
+          gradeFilter
+        );
+      }
+
+      if (transitionEffect === 'flash' && idx > 0) {
+        filters.push('fade=t=in:st=0:d=0.10:color=white@0.65');
+      } else if (transitionEffect === 'fade' || pace === 'cinematic') {
         const fadeOutStart = Math.max(0, exactClipDurationSec - fadeDur);
-        filters.push(`fade=t=in:st=0:d=${fadeDur.toFixed(2)}`, `fade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeDur.toFixed(2)}`);
+        filters.push(
+          `fade=t=in:st=0:d=${fadeDur.toFixed(2)}`,
+          `fade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeDur.toFixed(2)}`
+        );
       }
       filters.push('format=yuv420p');
 

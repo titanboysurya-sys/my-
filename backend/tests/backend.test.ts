@@ -55,6 +55,7 @@ import {
   normalizeSubtitlePreset,
   renderVideoWithFfmpeg,
   resolveOutputDimensions,
+  resolveRenderEncodingProfile,
   resolveSceneTransitionStyle,
 } from '../src/services/ffmpegRenderer.js';
 import {
@@ -1345,6 +1346,64 @@ test('resolveSceneTransitionStyle varies transitions cleanly across consecutive 
 
     assert.ok(out.fileSizeBytes > 10_000);
     assert.ok(out.durationSec >= 7.6 && out.durationSec <= 8.4, `Expected ~8.0s, got ${out.durationSec}`);
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveRenderEncodingProfile optimizes 5-10m Render videos against timeouts & 50MB cap and single-pass ASS burns subtitles on later scenes', async () => {
+  const shortProfile = resolveRenderEncodingProfile({ targetTotalSec: 60, lowMem: true });
+  assert.equal(shortProfile.fps, 30);
+  assert.equal(shortProfile.x264Preset, 'superfast');
+  assert.equal(shortProfile.maxRateArgs.length, 0);
+
+  const longProfile = resolveRenderEncodingProfile({ targetTotalSec: 300, lowMem: true });
+  assert.equal(longProfile.fps, 24);
+  assert.equal(longProfile.x264Preset, 'ultrafast');
+  assert.equal(longProfile.crf, '25');
+  assert.ok(longProfile.maxRateArgs.includes('-maxrate'), 'Expected bitrate cap on long lowMem render');
+  assert.ok(longProfile.timeoutMs >= 25 * 60 * 1000, `Expected >=25m timeout for 5m video, got ${longProfile.timeoutMs}`);
+
+  // Verify single-pass ASS subtitle burn-in visibly renders white/yellow caption pixels on Scene 2 (t=3.0s)
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'autotube_1pass_ass_'));
+  try {
+    const imgPath = path.join(workDir, 'dark.jpg');
+    const narPath = path.join(workDir, 'nar.wav');
+    await execFileAsync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'color=c=0x080814:s=360x640:d=1', '-frames:v', '1', imgPath,
+    ]);
+    await execFileAsync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=300:duration=4', '-ac', '1', '-ar', '24000', narPath,
+    ]);
+
+    const out = await renderVideoWithFfmpeg({
+      workDir,
+      clips: [
+        { sceneNumber: 1, localMediaPath: imgPath, mediaType: 'image', durationSec: 2, subtitleText: 'Scene one alpha', transition: 'punch' },
+        { sceneNumber: 2, localMediaPath: imgPath, mediaType: 'image', durationSec: 2, subtitleText: 'SCENE TWO BRIGHT SUBTITLE', transition: 'slide_left' },
+      ],
+      narrationAudioPath: narPath,
+      totalNarrationDurationSec: 4,
+      format: '9:16',
+      qualityPreset: '720p',
+      subtitleStyle: {
+        enabled: true,
+        burnIn: true,
+        preset: 'mrbeast',
+        fontSize: 44,
+        primaryColor: '#FFFFFF',
+        outlineColor: '#000000',
+        position: 'bottom_safe',
+      },
+      editingPace: 'viral_fast',
+      colorGrade: 'clean',
+    });
+
+    const { stdout } = await execFileAsync('ffmpeg', [
+      '-y', '-ss', '3.0', '-i', out.finalVideoPath, '-frames:v', '1', '-vf', 'signalstats,metadata=print:file=-', '-f', 'null', '-',
+    ]);
+    const yMax = Number(stdout.match(/YMAX=(\d+)/)?.[1] || 0);
+    assert.ok(yMax >= 180, `Expected bright burned subtitle pixels on Scene 2 at t=3.0s, got YMAX=${yMax}`);
   } finally {
     await fs.rm(workDir, { recursive: true, force: true });
   }

@@ -845,12 +845,51 @@ function isLowMemoryRenderEnv(): boolean {
   return process.env.RENDER === 'true';
 }
 
+export interface RenderEncodingProfile {
+  fps: number;
+  x264Preset: 'ultrafast' | 'superfast' | 'veryfast';
+  crf: string;
+  maxRateArgs: string[];
+  timeoutMs: number;
+}
+
+/**
+ * Selects crisp high-speed encoding parameters scaled by duration & container RAM.
+ * Keeps short-form videos at 30fps crisp quality while ensuring 3m-10m long-form renders
+ * finish well ahead of timeouts and stay cleanly under Supabase's 50 MB upload cap on Render.
+ */
+export function resolveRenderEncodingProfile(params: {
+  targetTotalSec: number;
+  lowMem: boolean;
+}): RenderEncodingProfile {
+  const safeDur = Math.max(5, params.targetTotalSec);
+  const isLongForm = safeDur > 120;
+  const fps = params.lowMem && safeDur > 150 ? 24 : 30;
+  const x264Preset: RenderEncodingProfile['x264Preset'] = params.lowMem
+    ? isLongForm
+      ? 'ultrafast'
+      : 'superfast'
+    : 'veryfast';
+  const crf = params.lowMem ? (isLongForm ? '25' : '23') : '21';
+
+  const maxRateArgs: string[] = [];
+  if (params.lowMem && isLongForm) {
+    // Keep total MP4 (video + 128k audio) comfortably under ~45 MB even for 5m-10m videos
+    const maxVideoKbps = Math.max(520, Math.min(1800, Math.floor((42 * 8192) / safeDur) - 140));
+    maxRateArgs.push('-maxrate', `${maxVideoKbps}k`, '-bufsize', `${Math.max(1200, maxVideoKbps * 2)}k`);
+  }
+
+  // Dynamic timeout: minimum 15 min, scaling up to 45 min for long documentaries
+  const timeoutMs = Math.max(15 * 60 * 1000, Math.min(45 * 60 * 1000, Math.ceil(safeDur * 5.5) * 1000));
+  return { fps, x264Preset, crf, maxRateArgs, timeoutMs };
+}
+
 /**
  * Renders the complete video using FFmpeg via execFile (never shell interpolation):
  * 1. Calibrates scene durations proportionally by spoken word weight to lock voiceover sync
- * 2. Normalizes each clip (smooth continuous Ken Burns for images, subtle transition fades for video)
- * 3. Concatenates normalized clips
- * 4. Mixes narration + optional ducked background music + resolution-accurate ASS subtitles
+ * 2. Normalizes each clip + burns ASS subtitles in a single pass (zero Pass-2 video re-encode)
+ * 3. Concatenates normalized clips with zero re-encode (-c copy)
+ * 4. Stream-copies video while mixing narration + ducked BGM + pre-mixed transition SFX
  * 5. Runs ffprobe quality verification on the output MP4
  */
 export async function renderVideoWithFfmpeg(
@@ -859,21 +898,24 @@ export async function renderVideoWithFfmpeg(
   const lowMem = isLowMemoryRenderEnv();
   const effectiveQuality: '720p' | '1080p' = lowMem ? '720p' : req.qualityPreset;
   const { width, height } = resolveOutputDimensions(req.format, effectiveQuality);
-  // Smooth 30fps even on Render Starter containers; use 'superfast' for visibly cleaner frames
-  const fps = 30;
-  const x264Preset = lowMem ? 'superfast' : 'veryfast';
+  const targetTotal = Math.max(req.totalNarrationDurationSec, 5);
+  const encProfile = resolveRenderEncodingProfile({ targetTotalSec: targetTotal, lowMem });
+  const { fps, x264Preset, crf, maxRateArgs, timeoutMs } = encProfile;
   const threadFlags = lowMem
     ? ['-threads', '1', '-filter_threads', '1', '-filter_complex_threads', '1']
     : ['-threads', '2'];
   const x264MemParams = lowMem
-    ? ['-x264-params', 'rc-lookahead=8:ref=1:bframes=0:sync-lookahead=0:threads=1', '-bufsize', '2M']
-    : ['-x264-params', 'rc-lookahead=20:threads=2'];
+    ? [
+        '-x264-params',
+        'rc-lookahead=8:ref=1:bframes=0:sync-lookahead=0:threads=1',
+        ...(maxRateArgs.length > 0 ? maxRateArgs : ['-bufsize', '2M']),
+      ]
+    : ['-x264-params', 'rc-lookahead=20:threads=2', ...maxRateArgs];
 
   const pace = normalizeEditingPace(req.editingPace);
   const colorGrade = normalizeColorGrade(req.colorGrade);
   const gradeFilter = buildColorGradeFilter(colorGrade);
 
-  const targetTotal = Math.max(req.totalNarrationDurationSec, 5);
   const alignOpts = {
     totalDurationSec: targetTotal,
     whisperWords: req.whisperWords,
@@ -894,7 +936,13 @@ export async function renderVideoWithFfmpeg(
     fs.writeFile(assPath, assContent, 'utf8'),
   ]);
 
-  // 2. Normalize every scene clip with cumulative frame-exact boundaries (zero rounding drift across scenes)
+  const burnSubtitles =
+    req.subtitleStyle.enabled &&
+    req.subtitleStyle.burnIn &&
+    (srtContent.trim().length > 0 || Boolean(req.hookBannerText));
+  const escapedAss = assPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+
+  // 2. Normalize every scene clip with cumulative frame-exact boundaries + single-pass ASS subtitle burn-in
   const normalizedPaths: string[] = [];
   const sceneCutOffsetsSec: number[] = [];
   let timelineCursor = 0;
@@ -904,8 +952,9 @@ export async function renderVideoWithFfmpeg(
   let prevTransitionEffect: SceneTransitionEffect | null = null;
   for (let idx = 0; idx < scaledClips.length; idx++) {
     const clip = scaledClips[idx];
+    const clipStartSec = renderedFrames / fps;
     if (idx > 0) {
-      sceneCutOffsetsSec.push(renderedFrames / fps);
+      sceneCutOffsetsSec.push(clipStartSec);
     }
     timelineCursor += clip.durationSec;
 
@@ -997,33 +1046,43 @@ export async function renderVideoWithFfmpeg(
           `fade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeDur.toFixed(2)}`
         );
       }
+      if (burnSubtitles) {
+        filters.push(
+          `setpts=PTS+(${clipStartSec.toFixed(6)}/TB)`,
+          `ass='${escapedAss}'`,
+          'setpts=PTS-STARTPTS'
+        );
+      }
       filters.push('format=yuv420p');
 
-      await runFfmpeg([
-        '-y',
-        ...threadFlags,
-        '-loop',
-        '1',
-        '-i',
-        clip.localMediaPath,
-        '-frames:v',
-        String(clipFrames),
-        '-vf',
-        filters.join(','),
-        '-c:v',
-        'libx264',
-        '-preset',
-        x264Preset,
-        '-crf',
-        lowMem ? '23' : '21',
-        ...x264MemParams,
-        '-video_track_timescale',
-        '90000',
-        '-max_muxing_queue_size',
-        '256',
-        '-an',
-        outSegment,
-      ]);
+      await runFfmpeg(
+        [
+          '-y',
+          ...threadFlags,
+          '-loop',
+          '1',
+          '-i',
+          clip.localMediaPath,
+          '-frames:v',
+          String(clipFrames),
+          '-vf',
+          filters.join(','),
+          '-c:v',
+          'libx264',
+          '-preset',
+          x264Preset,
+          '-crf',
+          crf,
+          ...x264MemParams,
+          '-video_track_timescale',
+          '90000',
+          '-max_muxing_queue_size',
+          '256',
+          '-an',
+          outSegment,
+        ],
+        timeoutMs
+      );
     } else {
       const durSafe = Math.max(0.25, exactClipDurationSec).toFixed(3);
       const filters: string[] = [];
@@ -1090,33 +1149,43 @@ export async function renderVideoWithFfmpeg(
           `fade=t=out:st=${fadeOutStart.toFixed(2)}:d=${fadeDur.toFixed(2)}`
         );
       }
+      if (burnSubtitles) {
+        filters.push(
+          `setpts=PTS+(${clipStartSec.toFixed(6)}/TB)`,
+          `ass='${escapedAss}'`,
+          'setpts=PTS-STARTPTS'
+        );
+      }
       filters.push('format=yuv420p');
 
-      await runFfmpeg([
-        '-y',
-        ...threadFlags,
-        '-stream_loop',
-        '-1',
-        '-i',
-        clip.localMediaPath,
-        '-frames:v',
-        String(clipFrames),
-        '-vf',
-        filters.join(','),
-        '-c:v',
-        'libx264',
-        '-preset',
-        x264Preset,
-        '-crf',
-        lowMem ? '23' : '21',
-        ...x264MemParams,
-        '-video_track_timescale',
-        '90000',
-        '-max_muxing_queue_size',
-        '256',
-        '-an',
-        outSegment,
-      ]);
+      await runFfmpeg(
+        [
+          '-y',
+          ...threadFlags,
+          '-stream_loop',
+          '-1',
+          '-i',
+          clip.localMediaPath,
+          '-frames:v',
+          String(clipFrames),
+          '-vf',
+          filters.join(','),
+          '-c:v',
+          'libx264',
+          '-preset',
+          x264Preset,
+          '-crf',
+          crf,
+          ...x264MemParams,
+          '-video_track_timescale',
+          '90000',
+          '-max_muxing_queue_size',
+          '256',
+          '-an',
+          outSegment,
+        ],
+        timeoutMs
+      );
     }
 
     normalizedPaths.push(outSegment);
@@ -1199,17 +1268,7 @@ export async function renderVideoWithFfmpeg(
     }
 
     const filterParts: string[] = [];
-    let videoMap = '0:v';
-    const burnSubtitles =
-      req.subtitleStyle.enabled &&
-      req.subtitleStyle.burnIn &&
-      (srtContent.trim().length > 0 || Boolean(req.hookBannerText));
-
-    if (burnSubtitles) {
-      const escapedAss = assPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
-      filterParts.push(`[0:v]ass='${escapedAss}'[vout]`);
-      videoMap = '[vout]';
-    }
+    const videoMap = '0:v';
 
     const audioFmt = 'aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo';
     const narVol = req.narrationVolume ?? 1.05;
@@ -1260,24 +1319,8 @@ export async function renderVideoWithFfmpeg(
       args.push('-filter_complex', filterParts.join(';'));
     }
 
-    args.push('-map', videoMap, '-map', audioMap);
-
-    if (burnSubtitles) {
-      args.push(
-        '-c:v',
-        'libx264',
-        '-preset',
-        x264Preset,
-        '-crf',
-        lowMem ? '23' : '21',
-        ...x264MemParams,
-        '-pix_fmt',
-        'yuv420p'
-      );
-    } else {
-      // Stream-copy video when subtitles are off (zero re-encode RAM)
-      args.push('-c:v', 'copy');
-    }
+    // Video segments already have subtitles burned in during Pass 1 -> stream-copy video in ~3s with zero re-encode!
+    args.push('-map', videoMap, '-map', audioMap, '-c:v', 'copy');
 
     args.push(
       '-c:a',
@@ -1297,10 +1340,10 @@ export async function renderVideoWithFfmpeg(
   };
 
   try {
-    await runFfmpeg(buildFinalPassArgs(true));
+    await runFfmpeg(buildFinalPassArgs(true), timeoutMs);
   } catch (err) {
     if (hasValidMusic || hasValidSfx) {
-      await runFfmpeg(buildFinalPassArgs(false));
+      await runFfmpeg(buildFinalPassArgs(false), timeoutMs);
     } else {
       throw err;
     }
@@ -1534,14 +1577,21 @@ async function buildMixedSfxTrack(params: {
   }
 }
 
-async function runFfmpeg(args: string[]): Promise<void> {
+async function runFfmpeg(args: string[], timeoutMs = 15 * 60 * 1000): Promise<void> {
   try {
-    await execFileAsync(config.ffmpegPath, args, {
+    await execFileAsync(config.ffmpegPath, ['-nostats', '-loglevel', 'error', ...args], {
       maxBuffer: 10 * 1024 * 1024,
-      timeout: 10 * 60 * 1000,
+      timeout: timeoutMs,
     });
   } catch (err: unknown) {
-    const stderr = (err as { stderr?: string })?.stderr || '';
+    const execErr = err as { stderr?: string; killed?: boolean; signal?: string; code?: string | number };
+    if (execErr?.killed || execErr?.signal === 'SIGTERM' || execErr?.signal === 'SIGKILL') {
+      const mins = Math.max(1, Math.round(timeoutMs / 60_000));
+      throw new Error(
+        `FFmpeg render timed out after ${mins} minutes (${execErr.signal || 'SIGTERM'}). Try shorter duration or 720p quality.`
+      );
+    }
+    const stderr = execErr?.stderr || '';
     const errorLines = stderr
       .split(/\r?\n/)
       .map((l) => l.trim())

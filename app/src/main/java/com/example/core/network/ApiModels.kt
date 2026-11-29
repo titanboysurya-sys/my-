@@ -268,7 +268,60 @@ data class CreateProjectRequest(
     val colorGrade: String = "vibrant",
     val whisperSync: Boolean = true,
     val hookStyle: String = "viral_retention",
-    val hookBannerEnabled: Boolean = true
+    val hookBannerEnabled: Boolean = true,
+    val characterBible: String? = null,
+    val watermarkText: String? = null,
+    val subscribeCtaEnabled: Boolean = false,
+    val narrationVolume: Double = 1.05,
+    val musicVolume: Double = 0.16,
+    val sfxVolume: Double = 1.0,
+    val duckingEnabled: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class BulkCreateProjectsRequest(
+    val topics: List<String>,
+    val seriesName: String? = null,
+    val scheduleIntervalHours: Int = 24,
+    val niche: String = "Facts",
+    val language: String = "en",
+    val audienceCountry: String = "US",
+    val contentStyle: String = "documentary",
+    val format: String = "9:16",
+    val durationSeconds: Int = 60,
+    val qualityPreset: String = "1080p",
+    val voiceProvider: String = "gemini_tts",
+    val voiceId: String = "Charon",
+    val voiceSpeed: Double = 1.0,
+    val subtitlePreset: String = "mrbeast",
+    val subtitlePosition: String = "bottom_safe",
+    val subtitlesEnabled: Boolean = true,
+    val autoUpload: Boolean = false,
+    val reviewBeforeUpload: Boolean = true,
+    val privacyStatus: String = "private",
+    val youtubeAccountId: String? = null,
+    val mediaSourceMode: String = "all",
+    val editingPace: String = "viral_fast",
+    val bgmMood: String = "auto",
+    val sfxEnabled: Boolean = true,
+    val colorGrade: String = "vibrant",
+    val whisperSync: Boolean = true,
+    val hookStyle: String = "viral_retention",
+    val hookBannerEnabled: Boolean = true,
+    val characterBible: String? = null,
+    val watermarkText: String? = null,
+    val subscribeCtaEnabled: Boolean = false,
+    val narrationVolume: Double = 1.05,
+    val musicVolume: Double = 0.16,
+    val sfxVolume: Double = 1.0,
+    val duckingEnabled: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class BulkCreateProjectsResponse(
+    val count: Int = 0,
+    val projects: List<ProjectDto> = emptyList(),
+    val jobs: List<VideoJobDto> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -286,6 +339,7 @@ data class ProjectDto(
     @Json(name = "voice_id") val voiceId: String = "Charon",
     @Json(name = "voice_speed") val voiceSpeed: Double = 1.0,
     @Json(name = "subtitle_style") val subtitleStyle: Map<String, Any?>? = null,
+    @Json(name = "music_config") val musicConfig: Map<String, Any?>? = null,
     @Json(name = "upload_config") val uploadConfig: Map<String, Any?>? = null,
     @Json(name = "seo_metadata") val seoMetadata: Map<String, Any?>? = null,
     val status: String = "queued",
@@ -338,10 +392,28 @@ data class SceneDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class MediaAssetDto(
+    val id: String = "",
+    @Json(name = "scene_id") val sceneId: String? = null,
+    val provider: String = "",
+    @Json(name = "external_id") val externalId: String = "",
+    @Json(name = "media_type") val mediaType: String = "video",
+    @Json(name = "original_url") val originalUrl: String? = null,
+    @Json(name = "download_url") val downloadUrl: String? = null,
+    @Json(name = "author_name") val authorName: String? = null,
+    val duration: Double = 0.0,
+    val width: Int = 1280,
+    val height: Int = 720,
+    @Json(name = "signed_preview_url") val signedPreviewUrl: String? = null,
+    @Json(name = "source_label") val sourceLabel: String? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class ProjectDetailResponse(
     val project: ProjectDto,
     val scripts: List<ScriptDto> = emptyList(),
     val scenes: List<SceneDto> = emptyList(),
+    val mediaAssets: List<MediaAssetDto> = emptyList(),
     val jobs: List<VideoJobDto> = emptyList()
 )
 
@@ -371,7 +443,126 @@ data class UpdateProjectSettingsRequest(
     val sfxEnabled: Boolean? = null,
     val colorGrade: String? = null,
     val whisperSync: Boolean? = null,
-    val hookBannerEnabled: Boolean? = null
+    val hookBannerEnabled: Boolean? = null,
+    val characterBible: String? = null,
+    val watermarkText: String? = null,
+    val subscribeCtaEnabled: Boolean? = null,
+    val narrationVolume: Double? = null,
+    val musicVolume: Double? = null,
+    val sfxVolume: Double? = null,
+    val duckingEnabled: Boolean? = null
+)
+
+// --- 1-Tap Scene Clip Replacement Browser ---
+@JsonClass(generateAdapter = true)
+data class SceneMediaSearchRequest(
+    val query: String? = null,
+    val mediaType: String = "all",
+    val provider: String = "all",
+    val limit: Int = 24
+)
+
+@JsonClass(generateAdapter = true)
+data class ReplacementMediaOptionDto(
+    val externalId: String = "",
+    val provider: String = "pexels",
+    val sourceLabel: String = "",
+    val mediaType: String = "image",
+    val previewImageUrl: String = "",
+    val downloadUrl: String = "",
+    val originalUrl: String = "",
+    val width: Int = 1280,
+    val height: Int = 720,
+    val durationSec: Double = 0.0,
+    val titleOrTags: String = "",
+    val authorName: String = "",
+    val relevanceScore: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class SceneMediaSearchResponse(
+    val sceneId: String = "",
+    val sceneNumber: Int = 1,
+    val query: String = "",
+    val sourcesQueried: List<String> = emptyList(),
+    val candidates: List<ReplacementMediaOptionDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ReplaceSceneMediaRequest(
+    val downloadUrl: String? = null,
+    val originalUrl: String? = null,
+    val previewImageUrl: String? = null,
+    val provider: String? = null,
+    val externalId: String? = null,
+    val mediaType: String = "image",
+    val width: Int? = null,
+    val height: Int? = null,
+    val durationSec: Double? = null,
+    val authorName: String? = null,
+    val sourceLabel: String? = null,
+    val uploadBase64: String? = null,
+    val mimeType: String? = null,
+    val updatedKeyword: String? = null,
+    val autoRerender: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class ReplaceSceneMediaResponse(
+    val asset: MediaAssetDto? = null,
+    val job: VideoJobDto? = null
+)
+
+// --- Thumbnail Studio ---
+@JsonClass(generateAdapter = true)
+data class GenerateThumbnailsRequest(
+    val headlineText: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class ThumbnailVariationDto(
+    val styleId: String = "",
+    val label: String = "",
+    val seekSec: Double = 0.0,
+    val storagePath: String = "",
+    val signedUrl: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GenerateThumbnailsResponse(
+    val headlineText: String = "",
+    val variations: List<ThumbnailVariationDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class SelectThumbnailRequest(
+    val storagePath: String
+)
+
+// --- Live YouTube Channel Analytics ---
+@JsonClass(generateAdapter = true)
+data class YouTubeVideoAnalyticsDto(
+    val videoId: String = "",
+    val title: String = "",
+    val thumbnailUrl: String? = null,
+    val publishedAt: String = "",
+    val viewCount: Long = 0,
+    val likeCount: Long = 0,
+    val commentCount: Long = 0,
+    val videoUrl: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class YouTubeChannelAnalyticsResponse(
+    val connected: Boolean = false,
+    val channelId: String? = null,
+    val channelName: String? = null,
+    val channelHandle: String? = null,
+    val subscriberCount: Long = 0,
+    val totalViewCount: Long = 0,
+    val videoCount: Long = 0,
+    val recentVideos: List<YouTubeVideoAnalyticsDto> = emptyList(),
+    val topVideo: YouTubeVideoAnalyticsDto? = null
 )
 
 @JsonClass(generateAdapter = true)

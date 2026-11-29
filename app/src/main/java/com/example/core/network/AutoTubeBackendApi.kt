@@ -6,6 +6,7 @@ import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
+import retrofit2.http.Query
 
 interface AutoTubeBackendApi {
     @GET("health")
@@ -46,6 +47,9 @@ interface AutoTubeBackendApi {
     @POST("api/youtube/disconnect")
     suspend fun disconnectYouTube(@Body request: YouTubeDisconnectRequest): SimpleStatusResponse
 
+    @GET("api/youtube/analytics")
+    suspend fun getYouTubeAnalytics(@Query("accountId") accountId: String? = null): YouTubeChannelAnalyticsResponse
+
     // AI Voices & Live Preview
     @GET("api/voices")
     suspend fun getVoicesCatalog(): VoicesCatalogResponse
@@ -59,6 +63,9 @@ interface AutoTubeBackendApi {
 
     @POST("api/projects")
     suspend fun createProject(@Body request: CreateProjectRequest): CreateProjectResponse
+
+    @POST("api/projects/bulk")
+    suspend fun createBulkProjects(@Body request: BulkCreateProjectsRequest): BulkCreateProjectsResponse
 
     @GET("api/projects")
     suspend fun getProjects(): ProjectsListResponse
@@ -95,6 +102,32 @@ interface AutoTubeBackendApi {
         @Path("id") id: String,
         @Body request: PublishProjectRequest
     ): JobSingleResponse
+
+    @POST("api/projects/{id}/scenes/{sceneId}/search-media")
+    suspend fun searchSceneMedia(
+        @Path("id") id: String,
+        @Path("sceneId") sceneId: String,
+        @Body request: SceneMediaSearchRequest
+    ): SceneMediaSearchResponse
+
+    @POST("api/projects/{id}/scenes/{sceneId}/replace-media")
+    suspend fun replaceSceneMedia(
+        @Path("id") id: String,
+        @Path("sceneId") sceneId: String,
+        @Body request: ReplaceSceneMediaRequest
+    ): ReplaceSceneMediaResponse
+
+    @POST("api/projects/{id}/thumbnails/generate")
+    suspend fun generateThumbnails(
+        @Path("id") id: String,
+        @Body request: GenerateThumbnailsRequest
+    ): GenerateThumbnailsResponse
+
+    @POST("api/projects/{id}/thumbnails/select")
+    suspend fun selectThumbnail(
+        @Path("id") id: String,
+        @Body request: SelectThumbnailRequest
+    ): ProjectSingleResponse
 
     @DELETE("api/projects/{id}")
     suspend fun deleteProject(@Path("id") id: String): SimpleStatusResponse

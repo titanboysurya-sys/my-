@@ -299,6 +299,9 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       hook_banner?: boolean;
       script_mode?: 'ai' | 'custom';
       custom_script?: string | null;
+      character_bible?: string | null;
+      watermark_text?: string | null;
+      subscribe_cta_enabled?: boolean;
     };
 
     const editingPace = normalizeEditingPace(
@@ -313,6 +316,15 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
     const whisperSyncEnabled = uploadCfgTop.whisper_sync !== false;
     const hookStyle = uploadCfgTop.hook_style || 'viral_retention';
     const hookBannerEnabled = uploadCfgTop.hook_banner !== false;
+    const characterBible =
+      typeof uploadCfgTop.character_bible === 'string' && uploadCfgTop.character_bible.trim()
+        ? uploadCfgTop.character_bible.trim()
+        : null;
+    const watermarkText =
+      typeof uploadCfgTop.watermark_text === 'string' && uploadCfgTop.watermark_text.trim()
+        ? uploadCfgTop.watermark_text.trim()
+        : null;
+    const subscribeCtaEnabled = Boolean(uploadCfgTop.subscribe_cta_enabled);
 
     // =========================================================================
     // FAST PATH: upload_only (User reviewed & approved the already-rendered MP4)
@@ -622,6 +634,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         durationSeconds: sceneBreakdownDuration,
         format: project.format,
         editingPace,
+        characterBible,
       });
 
       await supabase.from('scenes').delete().eq('project_id', project.id).eq('user_id', job.user_id);
@@ -748,6 +761,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
           customMediaUrl: sceneCustomUrl,
           niche: project.niche,
           contentStyle: project.content_style,
+          characterBible,
         },
       });
     }
@@ -895,7 +909,10 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         storage_path: downloaded.storagePath || null,
         sha256_hash: downloaded.sha256,
         file_size_bytes: downloaded.sizeBytes,
-        license_metadata: candidate.licenseMetadata,
+        license_metadata: {
+          ...(candidate.licenseMetadata || {}),
+          ...(candidate.previewImageUrl ? { preview_image_url: candidate.previewImageUrl } : {}),
+        },
         author_name: candidate.authorName,
         media_type: candidate.mediaType,
         duration: candidate.durationSec,
@@ -1055,6 +1072,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       track_id?: string | null;
       music_volume?: number;
       narration_volume?: number;
+      sfx_volume?: number;
       ducking_enabled?: boolean;
     };
     if (musicCfg.enabled && musicCfg.track_id) {
@@ -1125,10 +1143,13 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       backgroundMusicPath: localMusicPath,
       musicVolume: musicCfg.music_volume ?? 0.16,
       narrationVolume: musicCfg.narration_volume ?? 1.05,
+      sfxVolume: musicCfg.sfx_volume ?? 1.0,
       duckingEnabled: musicCfg.ducking_enabled ?? true,
       sfxEnabled,
       hookBoomPath: sfxAssets.hookBoomPath,
       whooshPath: sfxAssets.whooshPath,
+      watermarkText,
+      subscribeCtaEnabled,
     });
 
     let videoStoragePath: string | null = `${job.user_id}/${project.id}/final_${Date.now()}.mp4`;

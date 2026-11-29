@@ -150,10 +150,13 @@ export interface RenderVideoRequest {
   backgroundMusicPath?: string | null;
   musicVolume?: number;
   narrationVolume?: number;
+  sfxVolume?: number;
   duckingEnabled?: boolean;
   sfxEnabled?: boolean;
   hookBoomPath?: string | null;
   whooshPath?: string | null;
+  watermarkText?: string | null;
+  subscribeCtaEnabled?: boolean;
 }
 
 export interface RenderVideoOutput {
@@ -650,6 +653,8 @@ export function buildSynchronizedAss(
     speechIntervals?: AudioSpeechInterval[];
     geminiSceneTimings?: SceneTimingHint[];
     hookBannerText?: string | null;
+    watermarkText?: string | null;
+    subscribeCtaEnabled?: boolean;
   }
 ): string {
   const isVertical = height > width;
@@ -694,6 +699,11 @@ export function buildSynchronizedAss(
 
   const hookFontSize = Math.max(22, Math.round(fontSize * 0.62));
   const hookMarginV = isVertical ? Math.round(height * 0.08) : Math.round(height * 0.06);
+  const watermarkFontSize = Math.max(18, Math.round(fontSize * 0.44));
+  const watermarkMarginH = Math.round(width * 0.045);
+  const watermarkMarginV = Math.round(height * 0.035);
+  const ctaFontSize = Math.max(24, Math.round(fontSize * 0.58));
+  const ctaMarginV = isVertical ? Math.round(height * 0.075) : Math.round(height * 0.055);
 
   const header = [
     '[Script Info]',
@@ -707,6 +717,8 @@ export function buildSynchronizedAss(
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
     `Style: Default,Noto Sans,${fontSize},${primaryAss},${highlightAssList[0]},${outlineAss},${resolved.backAss},-1,0,0,0,100,100,0,0,${resolved.borderStyle},${outlinePx},${shadowPx},${alignment},${marginH},${marginH},${marginV},1`,
     `Style: HookBanner,Noto Sans,${hookFontSize},&H0000E6FF,&H00FFFFFF,&H00000000,&HB0090D16,-1,0,0,0,100,100,0,0,3,${Math.max(2, Math.round(hookFontSize * 0.14))},0,8,${marginH},${marginH},${hookMarginV},1`,
+    `Style: Watermark,Noto Sans,${watermarkFontSize},&H55FFFFFF,&H55FFFFFF,&H70000000,&H80000000,-1,0,0,0,100,100,1,0,1,2,1,9,${watermarkMarginH},${watermarkMarginH},${watermarkMarginV},1`,
+    `Style: SubscribeCta,Noto Sans,${ctaFontSize},&H00FFFFFF,&H0000E6FF,&H001818CC,&HCC1818E6,-1,0,0,0,100,100,1,0,3,${Math.max(3, Math.round(ctaFontSize * 0.18))},0,8,${marginH},${marginH},${ctaMarginV},1`,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
@@ -714,6 +726,10 @@ export function buildSynchronizedAss(
 
   const maxWords = isVertical ? resolved.maxWordsVertical : resolved.maxWordsHorizontal;
   const dialogueLines: string[] = [];
+
+  const totalDur =
+    options?.totalDurationSec ??
+    clips.reduce((acc, c) => acc + Math.max(0.5, c.durationSec), 0);
 
   const cleanBanner = sanitizeSpokenNarration(options?.hookBannerText || '')
     .replace(/[{}\\]/g, '')
@@ -725,9 +741,23 @@ export function buildSynchronizedAss(
     );
   }
 
-  const totalDur =
-    options?.totalDurationSec ??
-    clips.reduce((acc, c) => acc + Math.max(0.5, c.durationSec), 0);
+  const cleanWatermark = (options?.watermarkText || '')
+    .replace(/[{}\\\r\n]/g, ' ')
+    .trim()
+    .slice(0, 36);
+  if (cleanWatermark) {
+    dialogueLines.push(
+      `Dialogue: 2,0:00:00.00,${formatAssTime(totalDur)},Watermark,,0,0,0,,{\\fad(250,250)}${cleanWatermark}`
+    );
+  }
+
+  if (options?.subscribeCtaEnabled && totalDur >= 4.0) {
+    const ctaStart = Math.max(3.2, totalDur - 3.6);
+    dialogueLines.push(
+      `Dialogue: 3,${formatAssTime(ctaStart)},${formatAssTime(totalDur)},SubscribeCta,,0,0,0,,{\\fad(180,250)\\t(0,220,\\fscx108\\fscy108)\\t(220,440,\\fscx100\\fscy100)}LIKE & SUBSCRIBE`
+    );
+  }
+
   const aligned = buildUnifiedAlignedTimeline(clips, totalDur, {
     whisperWords: options?.whisperWords,
     speechIntervals: options?.speechIntervals,
@@ -922,6 +952,8 @@ export async function renderVideoWithFfmpeg(
     speechIntervals: req.speechIntervals,
     geminiSceneTimings: req.geminiSceneTimings,
     hookBannerText: req.hookBannerText,
+    watermarkText: req.watermarkText,
+    subscribeCtaEnabled: req.subscribeCtaEnabled,
   };
   const unified = buildUnifiedAlignedTimeline(req.clips, targetTotal, alignOpts);
   const scaledClips = unified.clips;
@@ -930,16 +962,24 @@ export async function renderVideoWithFfmpeg(
   const srtPath = resolveConfinedPath(req.workDir, 'subtitles.srt');
   const assPath = resolveConfinedPath(req.workDir, 'subtitles.ass');
   const srtContent = buildSynchronizedSrt(scaledClips, alignOpts);
-  const assContent = buildSynchronizedAss(scaledClips, width, height, req.subtitleStyle, alignOpts);
+  const assContent = buildSynchronizedAss(
+    req.subtitleStyle.enabled && req.subtitleStyle.burnIn ? scaledClips : [],
+    width,
+    height,
+    req.subtitleStyle,
+    alignOpts
+  );
   await Promise.all([
     fs.writeFile(srtPath, srtContent, 'utf8'),
     fs.writeFile(assPath, assContent, 'utf8'),
   ]);
 
+  const hasBrandOverlay = Boolean((req.watermarkText || '').trim()) || Boolean(req.subscribeCtaEnabled);
   const burnSubtitles =
-    req.subtitleStyle.enabled &&
-    req.subtitleStyle.burnIn &&
-    (srtContent.trim().length > 0 || Boolean(req.hookBannerText));
+    hasBrandOverlay ||
+    (req.subtitleStyle.enabled &&
+      req.subtitleStyle.burnIn &&
+      (srtContent.trim().length > 0 || Boolean(req.hookBannerText)));
   const escapedAss = assPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
 
   // 2. Normalize every scene clip with cumulative frame-exact boundaries + single-pass ASS subtitle burn-in
@@ -1235,6 +1275,7 @@ export async function renderVideoWithFfmpeg(
           whooshPath: validWhooshPath,
           sceneCutOffsetsSec,
           totalDurationSec: targetTotal,
+          sfxVolume: req.sfxVolume ?? 1.0,
         })
       : null;
 
@@ -1391,6 +1432,13 @@ async function resolveThumbnailFontPath(text: string): Promise<string> {
   return '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
 }
 
+export interface ThumbnailVariationResult {
+  styleId: 'viral_yellow' | 'crimson_alert' | 'cyber_cyan';
+  label: string;
+  localPath: string;
+  seekSec: number;
+}
+
 /**
  * Generates a YouTube-compliant 16:9 (1280x720) high-contrast thumbnail from the rendered video
  * with a dark cinematic bottom gradient and bold readable headline overlay.
@@ -1400,8 +1448,13 @@ export async function generateThumbnailFromVideo(params: {
   videoPath: string;
   headlineText: string;
   seekSec?: number;
+  styleId?: 'viral_yellow' | 'crimson_alert' | 'cyber_cyan';
+  outputFileName?: string;
 }): Promise<string> {
-  const thumbPath = resolveConfinedPath(params.workDir, 'thumbnail_1280x720.jpg');
+  const thumbPath = resolveConfinedPath(
+    params.workDir,
+    params.outputFileName || 'thumbnail_1280x720.jpg'
+  );
   const hasNonLatin = /[^\x00-\x7F]/.test(params.headlineText);
   const safeHeadline = sanitizeSpokenNarration(params.headlineText)
     .replace(/[':\\]/g, '')
@@ -1409,7 +1462,30 @@ export async function generateThumbnailFromVideo(params: {
     .trim();
   const formattedHeadline = (hasNonLatin ? safeHeadline : safeHeadline.toUpperCase()).slice(0, 36);
   const fontFile = await resolveThumbnailFontPath(formattedHeadline);
-  const seekPos = Math.max(1.0, Math.min(6.0, params.seekSec ?? 2.4)).toFixed(2);
+  const seekPos = Math.max(0.5, params.seekSec ?? 2.4).toFixed(2);
+  const styleId = params.styleId || 'viral_yellow';
+
+  const palette =
+    styleId === 'crimson_alert'
+      ? {
+          topColor: '0xFF3B30',
+          bottomColor: '0xFFFFFF',
+          eq: 'eq=contrast=1.26:saturation=1.18:brightness=-0.03',
+          bannerColor: '0x990014@0.72',
+        }
+      : styleId === 'cyber_cyan'
+        ? {
+            topColor: '0x00F0FF',
+            bottomColor: '0xFFE600',
+            eq: 'eq=contrast=1.20:saturation=1.32:brightness=0.0',
+            bannerColor: '0x051526@0.72',
+          }
+        : {
+            topColor: '0xFFE600',
+            bottomColor: '0xFFFFFF',
+            eq: 'eq=contrast=1.22:saturation=1.28:brightness=-0.02',
+            bannerColor: 'black@0.65',
+          };
 
   // Two-tone stacked viral headline split on half of words for high CTR pop
   const headlineWords = formattedHeadline.split(' ').filter(Boolean);
@@ -1419,21 +1495,21 @@ export async function generateThumbnailFromVideo(params: {
 
   const textFilters = bottomLine
     ? [
-        `drawtext=fontfile=${fontFile}:text='${topLine}':fontcolor=0xFFE600:fontsize=64:borderw=5:bordercolor=black:shadowcolor=black@0.85:shadowx=3:shadowy=4:x=(w-text_w)/2:y=505`,
-        `drawtext=fontfile=${fontFile}:text='${bottomLine}':fontcolor=white:fontsize=66:borderw=5:bordercolor=black:shadowcolor=black@0.85:shadowx=3:shadowy=4:x=(w-text_w)/2:y=585`,
+        `drawtext=fontfile=${fontFile}:text='${topLine}':fontcolor=${palette.topColor}:fontsize=64:borderw=5:bordercolor=black:shadowcolor=black@0.85:shadowx=3:shadowy=4:x=(w-text_w)/2:y=505`,
+        `drawtext=fontfile=${fontFile}:text='${bottomLine}':fontcolor=${palette.bottomColor}:fontsize=66:borderw=5:bordercolor=black:shadowcolor=black@0.85:shadowx=3:shadowy=4:x=(w-text_w)/2:y=585`,
       ]
     : [
-        `drawtext=fontfile=${fontFile}:text='${topLine}':fontcolor=0xFFE600:fontsize=68:borderw=5:bordercolor=black:shadowcolor=black@0.85:shadowx=3:shadowy=4:x=(w-text_w)/2:y=545`,
+        `drawtext=fontfile=${fontFile}:text='${topLine}':fontcolor=${palette.topColor}:fontsize=68:borderw=5:bordercolor=black:shadowcolor=black@0.85:shadowx=3:shadowy=4:x=(w-text_w)/2:y=545`,
       ];
 
   const vf = [
     'scale=1280:720:force_original_aspect_ratio=increase',
     'crop=1280:720',
-    'eq=contrast=1.22:saturation=1.28:brightness=-0.02',
+    palette.eq,
     'unsharp=5:5:0.55:5:5:0.0',
     'vignette=PI/5',
     'drawbox=x=0:y=420:w=1280:h=300:color=black@0.38:t=fill',
-    'drawbox=x=0:y=495:w=1280:h=225:color=black@0.65:t=fill',
+    `drawbox=x=0:y=495:w=1280:h=225:color=${palette.bannerColor}:t=fill`,
     ...textFilters,
   ].join(',');
 
@@ -1455,6 +1531,54 @@ export async function generateThumbnailFromVideo(params: {
   ]);
 
   return thumbPath;
+}
+
+/**
+ * Thumbnail Studio: generates 3 distinct high-CTR thumbnail variations sampled across different
+ * moments of the rendered video with editable headline text and distinct color palettes.
+ */
+export async function generateThumbnailVariationsFromVideo(params: {
+  workDir: string;
+  videoPath: string;
+  headlineText: string;
+  durationSec?: number;
+}): Promise<ThumbnailVariationResult[]> {
+  const probedDur =
+    params.durationSec && params.durationSec > 1
+      ? params.durationSec
+      : await verifyRenderedMp4(params.videoPath).catch(() => 10);
+  const safeDur = Math.max(2, probedDur);
+
+  const specs: Array<{
+    styleId: 'viral_yellow' | 'crimson_alert' | 'cyber_cyan';
+    label: string;
+    ratio: number;
+  }> = [
+    { styleId: 'viral_yellow', label: 'Viral Gold', ratio: 0.18 },
+    { styleId: 'crimson_alert', label: 'Crimson Impact', ratio: 0.50 },
+    { styleId: 'cyber_cyan', label: 'Neon Cyber', ratio: 0.78 },
+  ];
+
+  const results: ThumbnailVariationResult[] = [];
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i];
+    const seekSec = Math.max(0.5, Math.min(Math.max(0.6, safeDur - 0.5), safeDur * spec.ratio));
+    const localPath = await generateThumbnailFromVideo({
+      workDir: params.workDir,
+      videoPath: params.videoPath,
+      headlineText: params.headlineText,
+      seekSec,
+      styleId: spec.styleId,
+      outputFileName: `thumb_var_${spec.styleId}_${i + 1}.jpg`,
+    });
+    results.push({
+      styleId: spec.styleId,
+      label: spec.label,
+      localPath,
+      seekSec: Math.round(seekSec * 10) / 10,
+    });
+  }
+  return results;
 }
 
 export async function verifyRenderedMp4(filePath: string): Promise<number> {
@@ -1513,7 +1637,11 @@ async function buildMixedSfxTrack(params: {
   whooshPath: string | null;
   sceneCutOffsetsSec: number[];
   totalDurationSec: number;
+  sfxVolume?: number;
 }): Promise<string | null> {
+  const sfxGain = Math.max(0, Math.min(2.0, params.sfxVolume ?? 1.0));
+  if (sfxGain <= 0.01) return null;
+
   const sfxOutPath = resolveConfinedPath(params.workDir, 'sfx_mixed.wav');
   const args: string[] = [
     '-y',
@@ -1528,19 +1656,21 @@ async function buildMixedSfxTrack(params: {
   let nextIdx = 1;
 
   if (params.boomPath) {
+    const boomVol = (0.22 * sfxGain).toFixed(3);
     args.push('-i', params.boomPath);
-    filterParts.push(`[${nextIdx}:a]${audioFmt},volume=0.22[boom]`);
+    filterParts.push(`[${nextIdx}:a]${audioFmt},volume=${boomVol}[boom]`);
     mixInputs.push('[boom]');
     nextIdx++;
   }
 
   if (params.whooshPath && params.sceneCutOffsetsSec.length > 0) {
+    const whooshVol = (0.18 * sfxGain).toFixed(3);
     const step = Math.max(1, Math.ceil(params.sceneCutOffsetsSec.length / 8));
     const chosenCuts = params.sceneCutOffsetsSec.filter((_, i) => i % step === 0).slice(0, 8);
     chosenCuts.forEach((sec, idx) => {
       args.push('-i', params.whooshPath!);
       const delayMs = Math.max(0, Math.round((sec - 0.08) * 1000));
-      filterParts.push(`[${nextIdx}:a]${audioFmt},volume=0.18,adelay=${delayMs}|${delayMs}[w${idx}]`);
+      filterParts.push(`[${nextIdx}:a]${audioFmt},volume=${whooshVol},adelay=${delayMs}|${delayMs}[w${idx}]`);
       mixInputs.push(`[w${idx}]`);
       nextIdx++;
     });

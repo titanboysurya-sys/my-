@@ -25,6 +25,7 @@ export interface MediaCandidate {
   mediaType: 'video' | 'image';
   originalUrl: string;
   downloadUrl: string;
+  previewImageUrl?: string;
   width: number;
   height: number;
   durationSec: number;
@@ -55,6 +56,7 @@ export interface SceneMediaSearchInput {
   customMediaUrl?: string | null;
   niche?: string;
   contentStyle?: string;
+  characterBible?: string | null;
 }
 
 export function isCartoonOrStylizedIntent(input: {
@@ -62,8 +64,9 @@ export function isCartoonOrStylizedIntent(input: {
   contentStyle?: string;
   visualDescription?: string;
   primaryKeyword?: string;
+  characterBible?: string | null;
 }): boolean {
-  const combined = `${input.niche || ''} ${input.contentStyle || ''} ${input.visualDescription || ''} ${input.primaryKeyword || ''}`;
+  const combined = `${input.niche || ''} ${input.contentStyle || ''} ${input.visualDescription || ''} ${input.primaryKeyword || ''} ${input.characterBible || ''}`;
   return /\b(cartoon|anime|animated|animation|pixar|disney|3d\s*art|2d\s*art|comic|manga|illustration|kids\s*story|fairy\s*tale|storybook|fantasy)\b/i.test(
     combined
   );
@@ -72,15 +75,20 @@ export function isCartoonOrStylizedIntent(input: {
 export function buildAiVisualSearchQuery(
   keyword: string,
   visualDescription: string,
-  cartoonIntent: boolean
+  cartoonIntent: boolean,
+  characterBible?: string | null
 ): string {
   const base = (keyword || visualDescription || '').trim();
-  if (!base) return cartoonIntent ? 'colorful cartoon illustration' : 'cinematic scene';
-  if (!cartoonIntent) return base;
-  if (/\b(cartoon|anime|animated|illustration|3d|pixar|comic)\b/i.test(base)) {
-    return base;
+  const charAnchor = (characterBible || '').replace(/\s+/g, ' ').trim().slice(0, 72);
+  const withChar = charAnchor && !base.toLowerCase().includes(charAnchor.toLowerCase().slice(0, 16))
+    ? `${charAnchor}, ${base}`.trim()
+    : base;
+  if (!withChar) return cartoonIntent ? 'colorful cartoon illustration' : 'cinematic scene';
+  if (!cartoonIntent) return withChar;
+  if (/\b(cartoon|anime|animated|illustration|3d|pixar|comic)\b/i.test(withChar)) {
+    return withChar;
   }
-  return `${base} cartoon illustration`;
+  return `${withChar} cartoon illustration`;
 }
 
 /**
@@ -437,11 +445,13 @@ async function searchPexels(
       videos?: Array<{
         id: number;
         url: string;
+        image?: string;
         duration: number;
         width: number;
         height: number;
         user?: { name?: string };
         video_files?: Array<{ link: string; width: number; height: number; file_type: string }>;
+        video_pictures?: Array<{ picture?: string }>;
       }>;
     };
     return (data.videos || [])
@@ -462,12 +472,13 @@ async function searchPexels(
           mediaType: 'video' as const,
           originalUrl: v.url,
           downloadUrl: best.link,
+          previewImageUrl: v.image || v.video_pictures?.[0]?.picture || undefined,
           width: best.width || v.width,
           height: best.height || v.height,
           durationSec: v.duration || 5,
           titleOrTags: extractUrlSlugText(v.url),
           authorName: v.user?.name || 'Pexels Creator',
-          licenseMetadata: { license: 'Pexels License', attributionRequired: false },
+          licenseMetadata: { source: 'Pexels', license: 'Pexels License', attributionRequired: false },
         };
       })
       .filter((x): x is MediaCandidate => x !== null);
@@ -480,7 +491,7 @@ async function searchPexels(
         height: number;
         alt?: string;
         photographer?: string;
-        src?: { large2x?: string; original?: string };
+        src?: { medium?: string; large?: string; large2x?: string; original?: string };
       }>;
     };
     return (data.photos || [])
@@ -493,12 +504,13 @@ async function searchPexels(
           mediaType: 'image' as const,
           originalUrl: p.url,
           downloadUrl: dl,
+          previewImageUrl: p.src?.medium || p.src?.large || dl,
           width: p.width,
           height: p.height,
           durationSec: 0,
           titleOrTags: `${p.alt || ''} ${extractUrlSlugText(p.url)}`.trim(),
           authorName: p.photographer || 'Pexels Photographer',
-          licenseMetadata: { license: 'Pexels License', attributionRequired: false },
+          licenseMetadata: { source: 'Pexels', license: 'Pexels License', attributionRequired: false },
         };
       })
       .filter((x): x is MediaCandidate => x !== null);
@@ -526,9 +538,12 @@ async function searchPixabay(
         tags: string;
         duration: number;
         user: string;
+        picture_id?: string;
         videos?: {
-          medium?: { url: string; width: number; height: number };
-          large?: { url: string; width: number; height: number };
+          tiny?: { url: string; width: number; height: number; thumbnail?: string };
+          small?: { url: string; width: number; height: number; thumbnail?: string };
+          medium?: { url: string; width: number; height: number; thumbnail?: string };
+          large?: { url: string; width: number; height: number; thumbnail?: string };
         };
       }>;
     };
@@ -536,18 +551,24 @@ async function searchPixabay(
       .map((h): MediaCandidate | null => {
         const stream = h.videos?.medium?.url ? h.videos.medium : h.videos?.large;
         if (!stream?.url) return null;
+        const thumb =
+          h.videos?.medium?.thumbnail ||
+          h.videos?.small?.thumbnail ||
+          h.videos?.tiny?.thumbnail ||
+          (h.picture_id ? `https://i.vimeocdn.com/video/${h.picture_id}_640x360.jpg` : undefined);
         return {
           provider: 'pixabay' as const,
           externalId: `pixabay-v-${h.id}`,
           mediaType: 'video' as const,
           originalUrl: h.pageURL,
           downloadUrl: stream.url,
+          previewImageUrl: thumb,
           width: stream.width,
           height: stream.height,
           durationSec: h.duration || 5,
           titleOrTags: h.tags || '',
           authorName: h.user || 'Pixabay Creator',
-          licenseMetadata: { license: 'Pixabay Content License', attributionRequired: false },
+          licenseMetadata: { source: 'Pixabay', license: 'Pixabay Content License', attributionRequired: false },
         };
       })
       .filter((x): x is MediaCandidate => x !== null);
@@ -559,6 +580,8 @@ async function searchPixabay(
         tags: string;
         imageWidth: number;
         imageHeight: number;
+        previewURL?: string;
+        webformatURL?: string;
         largeImageURL: string;
         user: string;
       }>;
@@ -571,12 +594,13 @@ async function searchPixabay(
         mediaType: 'image' as const,
         originalUrl: h.pageURL,
         downloadUrl: h.largeImageURL,
+        previewImageUrl: h.webformatURL || h.previewURL || h.largeImageURL,
         width: h.imageWidth,
         height: h.imageHeight,
         durationSec: 0,
         titleOrTags: h.tags || '',
         authorName: h.user || 'Pixabay Contributor',
-        licenseMetadata: { license: 'Pixabay Content License', attributionRequired: false },
+        licenseMetadata: { source: 'Pixabay', license: 'Pixabay Content License', attributionRequired: false },
       }));
   }
 }
@@ -783,6 +807,7 @@ export async function searchLexicaImages(query: string): Promise<MediaCandidate[
           mediaType: 'image',
           originalUrl: img.gallery || img.src,
           downloadUrl: img.src,
+          previewImageUrl: img.srcSmall || img.src,
           width: w,
           height: h,
           durationSec: 0,
@@ -1253,7 +1278,12 @@ export async function gatherSceneMediaCandidates(
       if (pexelsCred) queries.push(searchPexels(pexelsCred.apiKey, kw, 'image', input.format));
       if (pixabayCred) queries.push(searchPixabay(pixabayCred.apiKey, kw, 'image'));
       if (useOpenSource) {
-        const aiQuery = buildAiVisualSearchQuery(kw, input.visualDescription, cartoonIntent);
+        const aiQuery = buildAiVisualSearchQuery(
+          kw,
+          input.visualDescription,
+          cartoonIntent,
+          input.characterBible
+        );
         queries.push(searchLexicaImages(aiQuery));
         queries.push(searchCivitaiImages(aiQuery));
         queries.push(searchOpenverseImages(kw, input.format));
@@ -1279,6 +1309,191 @@ export async function gatherSceneMediaCandidates(
   return {
     customMatch: null,
     candidates: meaningful.length > 0 ? meaningful.slice(0, 6) : ranked.slice(0, 3),
+  };
+}
+
+export interface ReplacementMediaOption {
+  externalId: string;
+  provider: MediaProviderDbKey;
+  sourceLabel: string;
+  mediaType: 'video' | 'image';
+  previewImageUrl: string;
+  downloadUrl: string;
+  originalUrl: string;
+  width: number;
+  height: number;
+  durationSec: number;
+  titleOrTags: string;
+  authorName: string;
+  relevanceScore: number;
+  licenseMetadata: Record<string, unknown>;
+}
+
+/**
+ * Interactive multi-source clip/image search for the in-app "Replace Clip" browser.
+ * Queries Pexels (video+image), Pixabay (video+image), Lexica AI, Civitai AI, Openverse,
+ * Wikimedia Commons, and NASA simultaneously and returns deduplicated visual options with thumbnails.
+ */
+export async function searchReplacementCandidatesForScene(params: {
+  userId: string;
+  query: string;
+  visualDescription?: string;
+  narration?: string;
+  format: '9:16' | '16:9' | '1:1';
+  mediaSourceMode?: MediaSourceMode;
+  mediaTypeFilter?: 'all' | 'video' | 'image';
+  providerFilter?: 'all' | 'pexels' | 'pixabay' | 'lexica' | 'civitai' | 'openverse' | 'wikimedia' | 'nasa';
+  niche?: string;
+  contentStyle?: string;
+  characterBible?: string | null;
+  limit?: number;
+}): Promise<{ query: string; sourcesQueried: string[]; candidates: ReplacementMediaOption[] }> {
+  const cleanQuery = params.query.trim();
+  if (!cleanQuery) {
+    return { query: '', sourcesQueried: [], candidates: [] };
+  }
+
+  const mode: MediaSourceMode = params.mediaSourceMode || 'all';
+  const useApis = mode !== 'open_source_only';
+  const useOpenSource = mode !== 'api_only';
+  const typeFilter = params.mediaTypeFilter || 'all';
+  const providerFilter = params.providerFilter || 'all';
+  const cartoonIntent = isCartoonOrStylizedIntent({
+    niche: params.niche,
+    contentStyle: params.contentStyle,
+    visualDescription: params.visualDescription,
+    primaryKeyword: cleanQuery,
+    characterBible: params.characterBible,
+  });
+
+  const [pexelsCred, pixabayCred] = await Promise.all([
+    useApis ? resolveUserProviderKey(params.userId, 'pexels') : Promise.resolve(null),
+    useApis ? resolveUserProviderKey(params.userId, 'pixabay') : Promise.resolve(null),
+  ]);
+
+  const tasks: Array<Promise<MediaCandidate[]>> = [];
+  const sourcesQueried: string[] = [];
+
+  const allowProvider = (name: string) => providerFilter === 'all' || providerFilter === name;
+  const allowVideo = typeFilter === 'all' || typeFilter === 'video';
+  const allowImage = typeFilter === 'all' || typeFilter === 'image';
+
+  if (pexelsCred && allowProvider('pexels')) {
+    sourcesQueried.push('Pexels');
+    if (allowVideo) tasks.push(searchPexels(pexelsCred.apiKey, cleanQuery, 'video', params.format));
+    if (allowImage) tasks.push(searchPexels(pexelsCred.apiKey, cleanQuery, 'image', params.format));
+  }
+  if (pixabayCred && allowProvider('pixabay')) {
+    sourcesQueried.push('Pixabay');
+    if (allowVideo) tasks.push(searchPixabay(pixabayCred.apiKey, cleanQuery, 'video'));
+    if (allowImage) tasks.push(searchPixabay(pixabayCred.apiKey, cleanQuery, 'image'));
+  }
+
+  if (useOpenSource && allowImage) {
+    const aiQuery = buildAiVisualSearchQuery(
+      cleanQuery,
+      params.visualDescription || cleanQuery,
+      cartoonIntent,
+      params.characterBible
+    );
+    if (allowProvider('lexica')) {
+      sourcesQueried.push('Lexica AI');
+      tasks.push(searchLexicaImages(aiQuery));
+    }
+    if (allowProvider('civitai')) {
+      sourcesQueried.push('Civitai AI');
+      tasks.push(searchCivitaiImages(aiQuery));
+    }
+    if (allowProvider('openverse')) {
+      sourcesQueried.push('Openverse');
+      tasks.push(searchOpenverseImages(cleanQuery, params.format));
+    }
+    if (allowProvider('wikimedia')) {
+      sourcesQueried.push('Wikimedia');
+      tasks.push(searchWikimediaCommonsImages(cleanQuery));
+    }
+    if (allowProvider('nasa')) {
+      sourcesQueried.push('NASA');
+      tasks.push(searchNasaImages(cleanQuery));
+    }
+  }
+  if (useOpenSource && allowVideo && allowProvider('wikimedia')) {
+    tasks.push(searchInternetArchiveVideos(cleanQuery));
+  }
+
+  const settled = await Promise.allSettled(tasks);
+  const rawAll: MediaCandidate[] = [];
+  for (const res of settled) {
+    if (res.status === 'fulfilled' && Array.isArray(res.value)) {
+      rawAll.push(...res.value);
+    }
+  }
+
+  const keywords = [cleanQuery];
+  const scored = rawAll
+    .filter((c) => (typeFilter === 'all' ? true : c.mediaType === typeFilter))
+    .map((c) => {
+      const score = scoreMediaCandidate(c, {
+        keywords,
+        visualDescription: params.visualDescription || cleanQuery,
+        narration: params.narration,
+        targetDurationSec: 4,
+        format: params.format,
+        preferredType: typeFilter === 'image' ? 'image' : 'video',
+        alreadyUsed: false,
+      });
+      const sourceLabel = String(
+        c.licenseMetadata?.source ||
+          (c.provider === 'pexels'
+            ? 'Pexels'
+            : c.provider === 'pixabay'
+              ? 'Pixabay'
+              : c.provider === 'wikimedia'
+                ? 'Wikimedia'
+                : c.provider === 'nasa'
+                  ? 'NASA'
+                  : 'AI Art')
+      );
+      const previewUrl =
+        c.previewImageUrl ||
+        (c.mediaType === 'image'
+          ? c.downloadUrl
+          : c.externalId.startsWith('ia-')
+            ? `https://archive.org/services/img/${encodeURIComponent(c.externalId.slice(3))}`
+            : c.originalUrl);
+
+      return {
+        externalId: c.externalId,
+        provider: c.provider,
+        sourceLabel,
+        mediaType: c.mediaType,
+        previewImageUrl: previewUrl,
+        downloadUrl: c.downloadUrl,
+        originalUrl: c.originalUrl,
+        width: c.width || 1280,
+        height: c.height || 720,
+        durationSec: c.durationSec || 0,
+        titleOrTags: c.titleOrTags || cleanQuery,
+        authorName: c.authorName || sourceLabel,
+        relevanceScore: Math.round(score * 1000) / 1000,
+        licenseMetadata: c.licenseMetadata || {},
+      } satisfies ReplacementMediaOption;
+    });
+
+  // Deduplicate by externalId and downloadUrl, sort by relevance while interleaving sources nicely
+  const seen = new Set<string>();
+  const unique: ReplacementMediaOption[] = [];
+  for (const item of scored.sort((a, b) => b.relevanceScore - a.relevanceScore)) {
+    const key = `${item.externalId}::${item.downloadUrl}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+
+  return {
+    query: cleanQuery,
+    sourcesQueried: Array.from(new Set(sourcesQueried)),
+    candidates: unique.slice(0, Math.min(36, Math.max(8, params.limit ?? 24))),
   };
 }
 
@@ -1316,7 +1531,12 @@ export async function rescueUnmatchedSceneMedia(
     if (pexelsCred) queries.push(searchPexels(pexelsCred.apiKey, refined, 'image', input.format));
     if (pixabayCred) queries.push(searchPixabay(pixabayCred.apiKey, refined, 'image'));
     if (useOpenSource) {
-      const aiQuery = buildAiVisualSearchQuery(refined, opts.imagePrompt || input.visualDescription, cartoonIntent);
+      const aiQuery = buildAiVisualSearchQuery(
+        refined,
+        opts.imagePrompt || input.visualDescription,
+        cartoonIntent,
+        input.characterBible
+      );
       queries.push(searchOpenverseImages(refined, input.format));
       queries.push(searchWikimediaCommonsImages(refined));
       queries.push(searchLexicaImages(aiQuery));
@@ -1338,7 +1558,9 @@ export async function rescueUnmatchedSceneMedia(
   }
 
   if (useOpenSource) {
-    const hordePrompt = (opts.imagePrompt || input.visualDescription || refined || input.primaryKeyword).trim();
+    const basePrompt = (opts.imagePrompt || input.visualDescription || refined || input.primaryKeyword).trim();
+    const charAnchor = (input.characterBible || '').trim();
+    const hordePrompt = charAnchor ? `${charAnchor}. Scene: ${basePrompt}` : basePrompt;
     const hordeAsset = await generateImageWithAiHorde({
       prompt: hordePrompt,
       format: input.format,

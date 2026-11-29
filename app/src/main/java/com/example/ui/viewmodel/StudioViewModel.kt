@@ -11,17 +11,23 @@ import com.example.core.database.CachedNotificationEntity
 import com.example.core.database.CachedProjectEntity
 import com.example.core.database.CachedYouTubeChannelEntity
 import com.example.core.datastore.StudioAppSettings
+import com.example.core.network.BulkCreateProjectsRequest
 import com.example.core.network.CreateProjectRequest
 import com.example.core.network.DashboardStatsDto
 import com.example.core.network.HealthResponse
 import com.example.core.network.ProjectDetailResponse
 import com.example.core.network.PublishProjectRequest
+import com.example.core.network.ReplaceSceneMediaRequest
 import com.example.core.network.RerenderProjectRequest
+import com.example.core.network.SceneMediaSearchRequest
+import com.example.core.network.SceneMediaSearchResponse
 import com.example.core.network.ScheduleDto
+import com.example.core.network.ThumbnailVariationDto
 import com.example.core.network.TopicResearchRequest
 import com.example.core.network.TopicSuggestionDto
 import com.example.core.network.UpdateProjectSettingsRequest
 import com.example.core.network.UpdateScheduleRequest
+import com.example.core.network.YouTubeChannelAnalyticsResponse
 import com.example.core.security.AuthSession
 import com.example.data.StudioRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,7 +53,15 @@ data class StudioUiState(
     val isLoadingProjectDetail: Boolean = false,
     val validatingProvider: String? = null,
     val pendingOAuthUrl: String? = null,
-    val lastCreatedJobId: String? = null
+    val lastCreatedJobId: String? = null,
+    val sceneMediaSearchResults: SceneMediaSearchResponse? = null,
+    val isSearchingSceneMedia: Boolean = false,
+    val isReplacingSceneMedia: Boolean = false,
+    val thumbnailVariations: List<ThumbnailVariationDto> = emptyList(),
+    val isGeneratingThumbnails: Boolean = false,
+    val isApplyingThumbnail: Boolean = false,
+    val youtubeAnalytics: YouTubeChannelAnalyticsResponse? = null,
+    val isLoadingAnalytics: Boolean = false
 )
 
 class StudioViewModel(
@@ -354,6 +368,7 @@ class StudioViewModel(
         refreshJobs()
         refreshCredentials()
         refreshYouTubeAccounts()
+        refreshYouTubeAnalytics()
         loadAutomationSettings()
     }
 
@@ -450,9 +465,163 @@ class StudioViewModel(
         }
     }
 
+    fun createBulkProjects(request: BulkCreateProjectsRequest) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            repository.createBulkProjects(request)
+                .onSuccess { resp ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            lastCreatedJobId = resp.jobs.firstOrNull()?.id
+                        )
+                    }
+                    showInfo("Queued ${resp.count} episodes for cloud production!")
+                    refreshDashboard()
+                    refreshProjects()
+                    refreshJobs()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isLoading = false) }
+                    showError(err.message ?: "Failed to queue bulk series")
+                }
+        }
+    }
+
+    fun searchSceneMedia(
+        projectId: String,
+        sceneId: String,
+        query: String? = null,
+        mediaType: String = "all",
+        provider: String = "all"
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingSceneMedia = true) }
+            repository.searchSceneReplacementMedia(
+                projectId = projectId,
+                sceneId = sceneId,
+                request = SceneMediaSearchRequest(
+                    query = query?.trim()?.takeIf { it.isNotBlank() },
+                    mediaType = mediaType,
+                    provider = provider,
+                    limit = 24
+                )
+            ).onSuccess { resp ->
+                _uiState.update {
+                    it.copy(
+                        isSearchingSceneMedia = false,
+                        sceneMediaSearchResults = resp
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isSearchingSceneMedia = false) }
+                showError(err.message ?: "Could not search matching clips")
+            }
+        }
+    }
+
+    fun clearSceneMediaSearch() {
+        _uiState.update {
+            it.copy(sceneMediaSearchResults = null, isSearchingSceneMedia = false)
+        }
+    }
+
+    fun replaceSceneMedia(
+        projectId: String,
+        sceneId: String,
+        request: ReplaceSceneMediaRequest,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isReplacingSceneMedia = true) }
+            repository.replaceSceneMedia(projectId, sceneId, request)
+                .onSuccess { resp ->
+                    _uiState.update {
+                        it.copy(
+                            isReplacingSceneMedia = false,
+                            lastCreatedJobId = resp.job?.id
+                        )
+                    }
+                    showInfo(
+                        if (resp.job != null)
+                            "Clip swapped! Fast re-render queued with your new scene visual."
+                        else
+                            "Scene clip replaced! Re-render whenever you are ready."
+                    )
+                    loadProjectDetail(projectId)
+                    refreshJobs()
+                    onComplete()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isReplacingSceneMedia = false) }
+                    showError(err.message ?: "Could not replace scene clip")
+                }
+        }
+    }
+
+    fun generateThumbnails(projectId: String, headlineText: String?) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isGeneratingThumbnails = true) }
+            repository.generateProjectThumbnails(projectId, headlineText?.trim()?.takeIf { it.isNotBlank() })
+                .onSuccess { resp ->
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingThumbnails = false,
+                            thumbnailVariations = resp.variations
+                        )
+                    }
+                    showInfo("Generated ${resp.variations.size} high-CTR thumbnail variations!")
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isGeneratingThumbnails = false) }
+                    showError(err.message ?: "Thumbnail generation failed")
+                }
+        }
+    }
+
+    fun selectThumbnail(projectId: String, storagePath: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isApplyingThumbnail = true) }
+            repository.selectProjectThumbnail(projectId, storagePath)
+                .onSuccess {
+                    _uiState.update { it.copy(isApplyingThumbnail = false) }
+                    showInfo("Applied new thumbnail to project!")
+                    loadProjectDetail(projectId)
+                    refreshProjects()
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isApplyingThumbnail = false) }
+                    showError(err.message ?: "Could not apply thumbnail")
+                }
+        }
+    }
+
+    fun refreshYouTubeAnalytics(accountId: String? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingAnalytics = true) }
+            repository.fetchYouTubeAnalytics(accountId)
+                .onSuccess { report ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingAnalytics = false,
+                            youtubeAnalytics = report
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isLoadingAnalytics = false) }
+                }
+        }
+    }
+
     fun loadProjectDetail(projectId: String) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingProjectDetail = true) }
+            _uiState.update {
+                it.copy(
+                    isLoadingProjectDetail = true,
+                    thumbnailVariations = if (it.selectedProjectDetail?.project?.id != projectId) emptyList() else it.thumbnailVariations
+                )
+            }
             repository.getProjectDetail(projectId)
                 .onSuccess { detail ->
                     _uiState.update {

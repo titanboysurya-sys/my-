@@ -1,8 +1,15 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { config, sanitizeErrorMessage } from '../config/env.js';
-import { createSignedStorageUrl, getSupabaseAdmin } from '../db/supabase.js';
+import {
+  createSignedStorageUrl,
+  getSupabaseAdmin,
+  uploadToStorageWithAutoBucket,
+} from '../db/supabase.js';
 import {
   getAuthUserId,
   requireAuth,
@@ -10,12 +17,17 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth.js';
 import {
+  generateThumbnailVariationsFromVideo,
   normalizeColorGrade,
   normalizeEditingPace,
   normalizeSubtitlePreset,
 } from '../services/ffmpegRenderer.js';
 import { parseDelimitedScriptSections, sanitizeSpokenNarration } from '../services/narrationSanitizer.js';
-import { assertSafeExternalUrl } from '../security/urlGuard.js';
+import {
+  assertSafeExternalUrl,
+  assertSafeExternalUrlAsync,
+  resolveConfinedPath,
+} from '../security/urlGuard.js';
 import {
   createAIProviderForUser,
   generateScriptWithAI,
@@ -29,6 +41,12 @@ import {
   type SupportedProvider,
 } from '../services/credentialService.js';
 import {
+  downloadAndPersistMedia,
+  searchReplacementCandidatesForScene,
+  type MediaProviderDbKey,
+  type MediaSourceMode,
+} from '../services/mediaSearchService.js';
+import {
   computeNextScheduledSlotIso,
   extractChannelSchedules,
   resolveEarliestNextRunIso,
@@ -36,6 +54,7 @@ import {
 import {
   buildYouTubeOAuthConsentUrl,
   disconnectYouTubeAccount,
+  fetchConnectedChannelAnalytics,
   handleYouTubeOAuthCallback,
   listUserYouTubeAccounts,
   setDefaultYouTubeAccount,
@@ -568,6 +587,13 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
       whisperSync: z.boolean().default(true),
       hookStyle: z.enum(['viral_retention', 'story_arc', 'standard']).default('viral_retention'),
       hookBannerEnabled: z.boolean().default(true),
+      characterBible: z.string().max(400).nullable().optional(),
+      watermarkText: z.string().max(48).nullable().optional(),
+      subscribeCtaEnabled: z.boolean().default(false),
+      narrationVolume: z.number().min(0.4).max(1.8).default(1.05),
+      musicVolume: z.number().min(0.0).max(0.6).default(0.16),
+      sfxVolume: z.number().min(0.0).max(2.0).default(1.0),
+      duckingEnabled: z.boolean().default(true),
       startImmediately: z.boolean().default(true),
     });
     const body = schema.parse(req.body);
@@ -640,6 +666,13 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
           outline_color: '#000000',
           position: body.subtitlePosition,
         },
+        music_config: {
+          enabled: body.bgmMood !== 'none',
+          music_volume: body.musicVolume,
+          narration_volume: body.narrationVolume,
+          sfx_volume: body.sfxVolume,
+          ducking_enabled: body.duckingEnabled,
+        },
         upload_config: {
           auto_upload: body.autoUpload,
           review_before_upload: body.reviewBeforeUpload,
@@ -657,6 +690,9 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
           hook_banner: body.hookBannerEnabled,
           script_mode: isCustomScript ? 'custom' : 'ai',
           custom_script: isCustomScript ? trimmedCustomScript : null,
+          character_bible: body.characterBible?.trim() || null,
+          watermark_text: body.watermarkText?.trim() || null,
+          subscribe_cta_enabled: body.subscribeCtaEnabled,
         },
         status: 'queued',
       })
@@ -778,13 +814,199 @@ apiRouter.get('/projects/:id', async (req: AuthenticatedRequest, res: Response) 
       subtitle_signed_url: await createSignedStorageUrl('subtitles', projRes.data.subtitle_srt_path),
     };
 
+    const enrichedMediaAssets = await Promise.all(
+      (mediaRes.data || []).map(async (asset) => {
+        const meta = (asset.license_metadata || {}) as Record<string, unknown>;
+        const metaPreview =
+          typeof meta.preview_image_url === 'string' && meta.preview_image_url.startsWith('https://')
+            ? meta.preview_image_url
+            : null;
+        let signedPreviewUrl: string | null = metaPreview;
+        if (!signedPreviewUrl && asset.media_type === 'image' && asset.storage_path) {
+          signedPreviewUrl = await createSignedStorageUrl('source-media', asset.storage_path);
+        }
+        if (!signedPreviewUrl && asset.media_type === 'image') {
+          signedPreviewUrl = asset.download_url || asset.original_url || null;
+        }
+        return {
+          ...asset,
+          signed_preview_url: signedPreviewUrl,
+          source_label:
+            typeof meta.source === 'string' && meta.source.trim()
+              ? meta.source
+              : asset.provider,
+        };
+      })
+    );
+
     res.json({
       project,
       scripts: scriptsRes.data || [],
       scenes: scenesRes.data || [],
-      mediaAssets: mediaRes.data || [],
+      mediaAssets: enrichedMediaAssets,
       jobs: jobsRes.data || [],
       uploads: uploadsRes.data || [],
+    });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeErrorMessage(err) });
+  }
+});
+
+// Bulk Series / 7-Day Batch Queue: create & queue 2-7 projects at once with optional staggered scheduling
+apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    const body = z
+      .object({
+        topics: z.array(z.string().min(2).max(200)).min(2).max(7),
+        niche: z.string().min(2).max(100),
+        language: z.string().min(2).max(32).default('en'),
+        audienceCountry: z.string().min(2).max(16).default('US'),
+        contentStyle: z.string().min(2).max(50).default('documentary'),
+        format: z.enum(['9:16', '16:9', '1:1']).default('9:16'),
+        durationSeconds: z.number().int().min(10).max(1800).default(60),
+        qualityPreset: z.enum(['720p', '1080p']).default('1080p'),
+        voiceProvider: z.enum(['gemini_tts', 'elevenlabs']).default('gemini_tts'),
+        voiceId: z.string().min(1).max(64).default('Charon'),
+        voiceSpeed: z.number().min(0.7).max(1.4).default(1.0),
+        subtitlePreset: z
+          .enum(['mrbeast', 'hormozi', 'neon_glow', 'cinematic_gold', 'classic'])
+          .default('mrbeast'),
+        subtitlePosition: z.enum(['bottom_safe', 'center', 'top_safe']).default('bottom_safe'),
+        subtitlesEnabled: z.boolean().default(true),
+        autoUpload: z.boolean().default(false),
+        reviewBeforeUpload: z.boolean().default(true),
+        privacyStatus: z.enum(['private', 'unlisted', 'public']).default('private'),
+        youtubeAccountId: z.string().uuid().nullable().optional(),
+        mediaSourceMode: z.enum(['all', 'open_source_only', 'api_only']).default('all'),
+        editingPace: z.enum(['viral_fast', 'balanced', 'cinematic']).optional(),
+        bgmMood: z
+          .enum(['auto', 'none', 'cinematic', 'mystery', 'motivational', 'tech', 'dark_phonk'])
+          .default('auto'),
+        sfxEnabled: z.boolean().default(true),
+        colorGrade: z.enum(['vibrant', 'dark_moody', 'teal_orange', 'clean']).default('vibrant'),
+        whisperSync: z.boolean().default(true),
+        hookStyle: z.enum(['viral_retention', 'story_arc', 'standard']).default('viral_retention'),
+        hookBannerEnabled: z.boolean().default(true),
+        characterBible: z.string().max(400).nullable().optional(),
+        watermarkText: z.string().max(48).nullable().optional(),
+        subscribeCtaEnabled: z.boolean().default(false),
+        narrationVolume: z.number().min(0.4).max(1.8).default(1.05),
+        musicVolume: z.number().min(0.0).max(0.6).default(0.16),
+        sfxVolume: z.number().min(0.0).max(2.0).default(1.0),
+        duckingEnabled: z.boolean().default(true),
+        scheduleIntervalHours: z.number().int().min(0).max(168).default(24),
+        seriesName: z.string().max(80).nullable().optional(),
+      })
+      .parse(req.body);
+
+    const supabase = getSupabaseAdmin();
+    const resolvedPace = normalizeEditingPace(
+      body.editingPace || (body.format === '9:16' ? 'viral_fast' : 'balanced')
+    );
+    const createdProjects: unknown[] = [];
+    const createdJobs: unknown[] = [];
+    const baseMs = Date.now();
+
+    for (let i = 0; i < body.topics.length; i++) {
+      const topicText = body.topics[i].trim();
+      const seriesPrefix = body.seriesName?.trim()
+        ? `${body.seriesName.trim()} Pt.${i + 1}: `
+        : '';
+      const scheduledIso =
+        body.autoUpload && body.scheduleIntervalHours > 0
+          ? new Date(baseMs + (i + 1) * body.scheduleIntervalHours * 3600_000).toISOString()
+          : null;
+
+      const { data: project, error } = await supabase
+        .from('projects')
+        .insert({
+          user_id: userId,
+          title: `${seriesPrefix}${topicText}`.slice(0, 95),
+          topic: topicText,
+          niche: body.niche,
+          language: body.language,
+          audience_country: body.audienceCountry,
+          content_style: body.contentStyle,
+          topic_type: 'evergreen',
+          format: body.format,
+          duration_seconds: body.durationSeconds,
+          quality_preset: body.qualityPreset,
+          auto_produce: true,
+          voice_provider: body.voiceProvider,
+          voice_id: body.voiceId,
+          voice_speed: body.voiceSpeed,
+          subtitle_style: {
+            enabled: body.subtitlesEnabled,
+            burn_in: true,
+            preset: normalizeSubtitlePreset(body.subtitlePreset),
+            font_size: 44,
+            primary_color: '#FFFFFF',
+            highlight_color: '#FFE600',
+            outline_color: '#000000',
+            position: body.subtitlePosition,
+          },
+          music_config: {
+            enabled: body.bgmMood !== 'none',
+            music_volume: body.musicVolume,
+            narration_volume: body.narrationVolume,
+            sfx_volume: body.sfxVolume,
+            ducking_enabled: body.duckingEnabled,
+          },
+          upload_config: {
+            auto_upload: body.autoUpload,
+            review_before_upload: body.reviewBeforeUpload,
+            privacy_status: body.privacyStatus,
+            scheduled_publish_time: scheduledIso,
+            youtube_account_id: body.youtubeAccountId || null,
+            media_source_mode: body.mediaSourceMode,
+            custom_media_urls: [],
+            editing_pace: resolvedPace,
+            bgm_mood: body.bgmMood,
+            sfx_enabled: body.sfxEnabled,
+            color_grade: normalizeColorGrade(body.colorGrade),
+            whisper_sync: body.whisperSync,
+            hook_style: body.hookStyle,
+            hook_banner: body.hookBannerEnabled,
+            script_mode: 'ai',
+            custom_script: null,
+            character_bible: body.characterBible?.trim() || null,
+            watermark_text: body.watermarkText?.trim() || null,
+            subscribe_cta_enabled: body.subscribeCtaEnabled,
+          },
+          status: 'queued',
+        })
+        .select('*')
+        .single();
+
+      if (error || !project) {
+        throw new Error(error?.message || `Failed creating series episode ${i + 1}`);
+      }
+
+      const { data: job, error: jobErr } = await supabase
+        .from('video_jobs')
+        .insert({
+          user_id: userId,
+          project_id: project.id,
+          job_type: 'full_pipeline',
+          status: 'queued',
+          current_stage: 'queued',
+          progress: 0,
+          status_message: `Queued episode ${i + 1} of ${body.topics.length}`,
+          idempotency_key: `bulk-${project.id}-${crypto.randomUUID()}`,
+        })
+        .select('*')
+        .single();
+
+      if (jobErr) throw new Error(jobErr.message);
+      createdProjects.push(project);
+      createdJobs.push(job);
+    }
+
+    res.status(201).json({
+      count: createdProjects.length,
+      projects: createdProjects,
+      jobs: createdJobs,
     });
   } catch (err) {
     res.status(400).json({ error: sanitizeErrorMessage(err) });
@@ -977,6 +1199,13 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
         colorGrade: z.enum(['vibrant', 'dark_moody', 'teal_orange', 'clean']).optional(),
         whisperSync: z.boolean().optional(),
         hookBannerEnabled: z.boolean().optional(),
+        characterBible: z.string().max(400).nullable().optional(),
+        watermarkText: z.string().max(48).nullable().optional(),
+        subscribeCtaEnabled: z.boolean().optional(),
+        narrationVolume: z.number().min(0.4).max(1.8).optional(),
+        musicVolume: z.number().min(0.0).max(0.6).optional(),
+        sfxVolume: z.number().min(0.0).max(2.0).optional(),
+        duckingEnabled: z.boolean().optional(),
         sceneOverrides: z
           .array(
             z.object({
@@ -1005,6 +1234,7 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
 
     const existingSub = (existing.subtitle_style || {}) as Record<string, unknown>;
     const existingUpload = (existing.upload_config || {}) as Record<string, unknown>;
+    const existingMusic = (existing.music_config || {}) as Record<string, unknown>;
     const existingSeo = (existing.seo_metadata || {}) as Record<string, unknown>;
 
     const updates: Record<string, unknown> = {};
@@ -1030,6 +1260,23 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
     }
 
     if (
+      body.narrationVolume !== undefined ||
+      body.musicVolume !== undefined ||
+      body.sfxVolume !== undefined ||
+      body.duckingEnabled !== undefined ||
+      body.bgmMood !== undefined
+    ) {
+      updates.music_config = {
+        ...existingMusic,
+        enabled: body.bgmMood !== undefined ? body.bgmMood !== 'none' : existingMusic.enabled ?? true,
+        narration_volume: body.narrationVolume ?? existingMusic.narration_volume ?? 1.05,
+        music_volume: body.musicVolume ?? existingMusic.music_volume ?? 0.16,
+        sfx_volume: body.sfxVolume ?? existingMusic.sfx_volume ?? 1.0,
+        ducking_enabled: body.duckingEnabled ?? existingMusic.ducking_enabled ?? true,
+      };
+    }
+
+    if (
       body.mediaSourceMode !== undefined ||
       body.customMediaUrls !== undefined ||
       body.editingPace !== undefined ||
@@ -1037,7 +1284,10 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
       body.sfxEnabled !== undefined ||
       body.colorGrade !== undefined ||
       body.whisperSync !== undefined ||
-      body.hookBannerEnabled !== undefined
+      body.hookBannerEnabled !== undefined ||
+      body.characterBible !== undefined ||
+      body.watermarkText !== undefined ||
+      body.subscribeCtaEnabled !== undefined
     ) {
       const safeUrls =
         body.customMediaUrls !== undefined
@@ -1056,6 +1306,16 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
         color_grade: body.colorGrade ?? existingUpload.color_grade ?? 'vibrant',
         whisper_sync: body.whisperSync ?? existingUpload.whisper_sync ?? true,
         hook_banner: body.hookBannerEnabled ?? existingUpload.hook_banner ?? true,
+        character_bible:
+          body.characterBible !== undefined
+            ? body.characterBible?.trim() || null
+            : existingUpload.character_bible ?? null,
+        watermark_text:
+          body.watermarkText !== undefined
+            ? body.watermarkText?.trim() || null
+            : existingUpload.watermark_text ?? null,
+        subscribe_cta_enabled:
+          body.subscribeCtaEnabled ?? existingUpload.subscribe_cta_enabled ?? false,
       };
     }
 
@@ -1115,6 +1375,492 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
       .single();
 
     res.json({ project: updated });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeErrorMessage(err) });
+  }
+});
+
+// 1-Tap Replace Clip Browser: Search matching images & video clips across Pexels, Pixabay, Lexica AI, Civitai, Openverse, Wikimedia & NASA
+apiRouter.post(
+  '/projects/:id/scenes/:sceneId/search-media',
+  sensitiveRateLimiter,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const userId = getAuthUserId(req);
+      const projectId = z.string().uuid().parse(req.params.id);
+      const sceneId = z.string().uuid().parse(req.params.sceneId);
+      const body = z
+        .object({
+          query: z.string().max(180).optional(),
+          mediaType: z.enum(['all', 'video', 'image']).default('all'),
+          provider: z
+            .enum(['all', 'pexels', 'pixabay', 'lexica', 'civitai', 'openverse', 'wikimedia', 'nasa'])
+            .default('all'),
+          limit: z.number().int().min(6).max(36).default(24),
+        })
+        .parse(req.body || {});
+
+      const supabase = getSupabaseAdmin();
+      const [{ data: project }, { data: scene }] = await Promise.all([
+        supabase
+          .from('projects')
+          .select('id, format, niche, content_style, upload_config')
+          .eq('id', projectId)
+          .eq('user_id', userId)
+          .maybeSingle(),
+        supabase
+          .from('scenes')
+          .select('id, scene_number, narration, visual_description, primary_keyword')
+          .eq('id', sceneId)
+          .eq('project_id', projectId)
+          .eq('user_id', userId)
+          .maybeSingle(),
+      ]);
+
+      if (!project || !scene) {
+        res.status(404).json({ error: 'Project or scene not found' });
+        return;
+      }
+
+      const uploadCfg = (project.upload_config || {}) as Record<string, unknown>;
+      const mediaSourceMode: MediaSourceMode =
+        uploadCfg.media_source_mode === 'open_source_only' ||
+        uploadCfg.media_source_mode === 'api_only'
+          ? uploadCfg.media_source_mode
+          : 'all';
+      const characterBible =
+        typeof uploadCfg.character_bible === 'string' ? uploadCfg.character_bible : null;
+
+      const effectiveQuery = (
+        body.query?.trim() ||
+        scene.primary_keyword?.trim() ||
+        scene.visual_description?.trim() ||
+        ''
+      ).slice(0, 160);
+
+      const searchResult = await searchReplacementCandidatesForScene({
+        userId,
+        query: effectiveQuery,
+        visualDescription: scene.visual_description || '',
+        narration: scene.narration || '',
+        format: project.format === '16:9' || project.format === '1:1' ? project.format : '9:16',
+        mediaSourceMode,
+        mediaTypeFilter: body.mediaType,
+        providerFilter: body.provider,
+        niche: project.niche,
+        contentStyle: project.content_style,
+        characterBible,
+        limit: body.limit,
+      });
+
+      res.json({
+        sceneId: scene.id,
+        sceneNumber: scene.scene_number,
+        query: searchResult.query,
+        sourcesQueried: searchResult.sourcesQueried,
+        candidates: searchResult.candidates,
+      });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeErrorMessage(err) });
+    }
+  }
+);
+
+// 1-Tap Replace Single Scene Clip: replaces ONLY this scene's clip (remote candidate OR local Photo Picker upload) & optionally re-renders fast
+apiRouter.post(
+  '/projects/:id/scenes/:sceneId/replace-media',
+  sensitiveRateLimiter,
+  async (req: AuthenticatedRequest, res: Response) => {
+    let tempDir = '';
+    try {
+      const userId = getAuthUserId(req);
+      const projectId = z.string().uuid().parse(req.params.id);
+      const sceneId = z.string().uuid().parse(req.params.sceneId);
+
+      const body = z
+        .object({
+          // Option A: remote candidate picked from Search Browser
+          downloadUrl: z.string().url().max(2048).optional(),
+          originalUrl: z.string().max(2048).optional(),
+          previewImageUrl: z.string().max(2048).optional(),
+          provider: z
+            .enum(['pexels', 'pixabay', 'wikimedia', 'nasa', 'user_upload', 'ai_generated'])
+            .optional(),
+          externalId: z.string().max(180).optional(),
+          mediaType: z.enum(['video', 'image']).default('image'),
+          width: z.number().int().min(100).max(8000).optional(),
+          height: z.number().int().min(100).max(8000).optional(),
+          durationSec: z.number().min(0).max(600).optional(),
+          authorName: z.string().max(140).optional(),
+          sourceLabel: z.string().max(80).optional(),
+          // Option B: direct local image/short video upload from Android Photo Picker
+          uploadBase64: z.string().max(16 * 1024 * 1024).optional(),
+          mimeType: z.string().max(64).optional(),
+          updatedKeyword: z.string().max(150).optional(),
+          autoRerender: z.boolean().default(true),
+        })
+        .parse(req.body || {});
+
+      if (!body.downloadUrl && !body.uploadBase64) {
+        res.status(400).json({ error: 'Provide either a selected clip downloadUrl or uploadBase64.' });
+        return;
+      }
+
+      const supabase = getSupabaseAdmin();
+      const [{ data: project }, { data: scene }] = await Promise.all([
+        supabase
+          .from('projects')
+          .select('id, narration_audio_path')
+          .eq('id', projectId)
+          .eq('user_id', userId)
+          .maybeSingle(),
+        supabase
+          .from('scenes')
+          .select('id, scene_number, primary_keyword, search_keywords')
+          .eq('id', sceneId)
+          .eq('project_id', projectId)
+          .eq('user_id', userId)
+          .maybeSingle(),
+      ]);
+
+      if (!project || !scene) {
+        res.status(404).json({ error: 'Project or scene not found' });
+        return;
+      }
+
+      tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'autotube-replace-'));
+      let storagePath = '';
+      let sha256 = '';
+      let sizeBytes = 0;
+      let resolvedMediaType: 'video' | 'image' = body.mediaType;
+      let providerKey: MediaProviderDbKey = body.provider || 'user_upload';
+      let externalId = body.externalId || `replace-${Date.now()}`;
+      let originalUrl = body.originalUrl || body.downloadUrl || 'local://photo-picker';
+      let downloadUrl = body.downloadUrl || 'local://photo-picker';
+      let previewImageUrl = body.previewImageUrl || null;
+      let authorName = body.authorName || 'User Selected';
+      let sourceLabel = body.sourceLabel || providerKey;
+
+      if (body.uploadBase64) {
+        const cleanB64 = body.uploadBase64.replace(/^data:[^;]+;base64,/, '');
+        const rawBuf = Buffer.from(cleanB64, 'base64');
+        if (rawBuf.length < 256 || rawBuf.length > 11 * 1024 * 1024) {
+          res.status(400).json({ error: 'Uploaded clip must be between 256 bytes and 11 MB.' });
+          return;
+        }
+        const isVideo =
+          body.mediaType === 'video' || (body.mimeType || '').toLowerCase().startsWith('video/');
+        resolvedMediaType = isVideo ? 'video' : 'image';
+        const ext = isVideo ? '.mp4' : '.jpg';
+        const contentType = isVideo ? 'video/mp4' : body.mimeType || 'image/jpeg';
+        sha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
+        sizeBytes = rawBuf.length;
+        storagePath = `${userId}/${projectId}/manual_${scene.scene_number}_${sha256.slice(0, 12)}${ext}`;
+        const { error: upErr } = await uploadToStorageWithAutoBucket({
+          bucket: 'source-media',
+          storagePath,
+          data: rawBuf,
+          contentType,
+          upsert: true,
+        });
+        if (upErr) {
+          throw new Error(`Failed to store uploaded clip: ${upErr.message}`);
+        }
+        providerKey = 'user_upload';
+        externalId = `upload-${sha256.slice(0, 14)}`;
+        originalUrl = `storage://source-media/${storagePath}`;
+        downloadUrl = originalUrl;
+        authorName = 'Device Gallery';
+        sourceLabel = 'My Device';
+      } else if (body.downloadUrl) {
+        await assertSafeExternalUrlAsync(body.downloadUrl, 'user_media');
+        const downloaded = await downloadAndPersistMedia({
+          userId,
+          projectId,
+          sceneId: scene.id,
+          workDir: tempDir,
+          candidate: {
+            provider: providerKey,
+            externalId,
+            mediaType: resolvedMediaType,
+            originalUrl,
+            downloadUrl: body.downloadUrl,
+            previewImageUrl: previewImageUrl || undefined,
+            width: body.width || 1280,
+            height: body.height || 720,
+            durationSec: body.durationSec || (resolvedMediaType === 'video' ? 5 : 0),
+            titleOrTags: body.updatedKeyword || scene.primary_keyword || '',
+            authorName,
+            licenseMetadata: {
+              source: sourceLabel,
+              ...(previewImageUrl ? { preview_image_url: previewImageUrl } : {}),
+            },
+            isUserSuppliedUrl: true,
+            relevanceScore: 1.0,
+            isFallback: resolvedMediaType === 'image',
+          },
+        });
+        storagePath = downloaded.storagePath;
+        sha256 = downloaded.sha256;
+        sizeBytes = downloaded.sizeBytes;
+      }
+
+      // Replace ONLY this scene's media_assets row (all other scenes remain cached!)
+      await supabase
+        .from('media_assets')
+        .delete()
+        .eq('project_id', projectId)
+        .eq('scene_id', scene.id)
+        .eq('user_id', userId);
+
+      const { data: insertedAsset, error: insertErr } = await supabase
+        .from('media_assets')
+        .insert({
+          user_id: userId,
+          project_id: projectId,
+          scene_id: scene.id,
+          provider: providerKey,
+          external_id: externalId,
+          original_url: originalUrl,
+          download_url: downloadUrl,
+          storage_path: storagePath || null,
+          sha256_hash: sha256,
+          file_size_bytes: sizeBytes,
+          license_metadata: {
+            source: sourceLabel,
+            manual_replacement: true,
+            ...(previewImageUrl ? { preview_image_url: previewImageUrl } : {}),
+          },
+          author_name: authorName,
+          media_type: resolvedMediaType,
+          duration: body.durationSec || (resolvedMediaType === 'video' ? 5 : 0),
+          resolution: `${body.width || 1280}x${body.height || 720}`,
+          width: body.width || 1280,
+          height: body.height || 720,
+          relevance_score: 1.0,
+          is_fallback: resolvedMediaType === 'image',
+        })
+        .select('*')
+        .single();
+
+      if (insertErr) throw new Error(insertErr.message);
+
+      // Clear any stale custom_url: override when mirrored to storage; keep exact downloadUrl fallback if oversized clip skipped mirror
+      const cleanKw = Array.isArray(scene.search_keywords)
+        ? scene.search_keywords.map((k: unknown) => String(k)).filter((k: string) => !k.startsWith('custom_url:'))
+        : [];
+      if (!storagePath && body.downloadUrl) {
+        cleanKw.unshift(`custom_url:${body.downloadUrl}`);
+      }
+      await supabase
+        .from('scenes')
+        .update({
+          status: resolvedMediaType === 'image' ? 'fallback_image' : 'downloaded',
+          fallback_used: resolvedMediaType === 'image',
+          search_keywords: cleanKw,
+          ...(body.updatedKeyword?.trim() ? { primary_keyword: body.updatedKeyword.trim() } : {}),
+        })
+        .eq('id', scene.id)
+        .eq('user_id', userId);
+
+      let signedPreviewUrl = previewImageUrl;
+      if (!signedPreviewUrl && resolvedMediaType === 'image' && storagePath) {
+        signedPreviewUrl = await createSignedStorageUrl('source-media', storagePath);
+      }
+
+      let rerenderJob = null;
+      if (body.autoRerender) {
+        await enforceUserJobQuota(userId);
+        const completedStages = [
+          'researching',
+          'generating_script',
+          'generating_scenes',
+          'searching_media',
+          'downloading_media',
+        ];
+        if (project.narration_audio_path) {
+          completedStages.push('generating_voice');
+        }
+        const { data: job, error: jobErr } = await supabase
+          .from('video_jobs')
+          .insert({
+            user_id: userId,
+            project_id: projectId,
+            job_type: 'render_only',
+            status: 'queued',
+            current_stage: 'queued',
+            progress: 64,
+            completed_stages: completedStages,
+            status_message: `Re-rendering video with replaced clip on Scene ${scene.scene_number}`,
+            idempotency_key: `swap-${scene.id}-${crypto.randomUUID()}`,
+          })
+          .select('*')
+          .single();
+        if (jobErr) throw new Error(jobErr.message);
+        rerenderJob = job;
+
+        await supabase
+          .from('projects')
+          .update({ status: 'queued' })
+          .eq('id', projectId)
+          .eq('user_id', userId);
+      }
+
+      res.json({
+        asset: {
+          ...insertedAsset,
+          signed_preview_url: signedPreviewUrl,
+          source_label: sourceLabel,
+        },
+        job: rerenderJob,
+      });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeErrorMessage(err) });
+    } finally {
+      if (tempDir) {
+        await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  }
+);
+
+// Thumbnail Studio: generate 3 distinct high-CTR thumbnail variations from the rendered MP4
+apiRouter.post(
+  '/projects/:id/thumbnails/generate',
+  sensitiveRateLimiter,
+  async (req: AuthenticatedRequest, res: Response) => {
+    let tempDir = '';
+    try {
+      const userId = getAuthUserId(req);
+      const projectId = z.string().uuid().parse(req.params.id);
+      const body = z
+        .object({
+          headlineText: z.string().max(64).optional(),
+        })
+        .parse(req.body || {});
+
+      const supabase = getSupabaseAdmin();
+      const { data: project } = await supabase
+        .from('projects')
+        .select('id, title, topic, duration_seconds, final_video_storage_path, seo_metadata')
+        .eq('id', projectId)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (!project) {
+        res.status(404).json({ error: 'Project not found' });
+        return;
+      }
+      if (!project.final_video_storage_path) {
+        res.status(400).json({ error: 'Render the video first before generating thumbnail variations.' });
+        return;
+      }
+
+      const { data: videoBlob, error: dlErr } = await supabase.storage
+        .from('rendered-videos')
+        .download(project.final_video_storage_path);
+      if (dlErr || !videoBlob) {
+        throw new Error('Could not download rendered video for thumbnail generation.');
+      }
+
+      tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'autotube-thumbs-'));
+      const localVideo = resolveConfinedPath(tempDir, 'source.mp4');
+      await fs.writeFile(localVideo, Buffer.from(await videoBlob.arrayBuffer()));
+
+      const seo = (project.seo_metadata || {}) as { thumbnailHeadline?: string; title?: string };
+      const headline =
+        body.headlineText?.trim() || seo.thumbnailHeadline || seo.title || project.title || project.topic;
+
+      const generated = await generateThumbnailVariationsFromVideo({
+        workDir: tempDir,
+        videoPath: localVideo,
+        headlineText: headline,
+        durationSec: Number(project.duration_seconds || 0) || undefined,
+      });
+
+      const ts = Date.now();
+      const variations = await Promise.all(
+        generated.map(async (v) => {
+          const storagePath = `${userId}/${projectId}/studio_${v.styleId}_${ts}.jpg`;
+          const bytes = await fs.readFile(v.localPath);
+          const { error: upErr } = await uploadToStorageWithAutoBucket({
+            bucket: 'thumbnails',
+            storagePath,
+            data: bytes,
+            contentType: 'image/jpeg',
+            upsert: true,
+          });
+          if (upErr) throw new Error(upErr.message);
+          const signedUrl = await createSignedStorageUrl('thumbnails', storagePath);
+          return {
+            styleId: v.styleId,
+            label: v.label,
+            seekSec: v.seekSec,
+            storagePath,
+            signedUrl: signedUrl || '',
+          };
+        })
+      );
+
+      res.json({ headlineText: headline, variations });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeErrorMessage(err) });
+    } finally {
+      if (tempDir) {
+        await fs.rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  }
+);
+
+// Thumbnail Studio: apply one of the generated thumbnail variations to the project
+apiRouter.post('/projects/:id/thumbnails/select', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    const projectId = z.string().uuid().parse(req.params.id);
+    const body = z
+      .object({
+        storagePath: z.string().min(5).max(300),
+      })
+      .parse(req.body || {});
+
+    if (!body.storagePath.startsWith(`${userId}/${projectId}/`)) {
+      res.status(403).json({ error: 'Invalid thumbnail storage path for this project.' });
+      return;
+    }
+
+    const supabase = getSupabaseAdmin();
+    const { data: updated, error } = await supabase
+      .from('projects')
+      .update({ thumbnail_storage_path: body.storagePath })
+      .eq('id', projectId)
+      .eq('user_id', userId)
+      .select('*')
+      .single();
+
+    if (error || !updated) throw new Error(error?.message || 'Failed to apply thumbnail');
+
+    res.json({
+      project: {
+        ...updated,
+        thumbnail_signed_url: await createSignedStorageUrl('thumbnails', updated.thumbnail_storage_path),
+      },
+    });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeErrorMessage(err) });
+  }
+});
+
+// Live YouTube Channel Analytics & Recent Videos (real YouTube Data API v3)
+apiRouter.get('/youtube/analytics', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    const accountId =
+      typeof req.query.accountId === 'string' && req.query.accountId.trim()
+        ? z.string().uuid().parse(req.query.accountId.trim())
+        : undefined;
+    const analytics = await fetchConnectedChannelAnalytics(userId, accountId);
+    res.json(analytics);
   } catch (err) {
     res.status(400).json({ error: sanitizeErrorMessage(err) });
   }

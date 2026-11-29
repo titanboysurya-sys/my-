@@ -60,6 +60,7 @@ import com.example.core.database.CachedYouTubeChannelEntity
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.components.TelemetryStatCard
+import com.example.ui.components.YouTubeAnalyticsCard
 import com.example.ui.components.formatIsoToLocalDisplay
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
@@ -79,7 +80,8 @@ fun DashboardScreen(
     onToggleAutomation: (Boolean) -> Unit,
     onOpenJobDetail: (String) -> Unit,
     onOpenApiSettings: () -> Unit,
-    onOpenYouTubeSettings: () -> Unit
+    onOpenYouTubeSettings: () -> Unit,
+    onRefreshAnalytics: () -> Unit = {}
 ) {
     LazyColumn(
         modifier = Modifier
@@ -329,6 +331,18 @@ fun DashboardScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+            }
+        }
+
+        // Live YouTube Channel Analytics (real YouTube Data API v3, shown when connected)
+        val liveAnalytics = uiState.youtubeAnalytics
+        if (liveAnalytics != null && liveAnalytics.connected) {
+            item {
+                YouTubeAnalyticsCard(
+                    analytics = liveAnalytics,
+                    isLoading = uiState.isLoadingAnalytics,
+                    onRefresh = onRefreshAnalytics
+                )
             }
         }
 

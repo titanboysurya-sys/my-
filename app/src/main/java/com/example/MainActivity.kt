@@ -329,7 +329,8 @@ private fun AutoTubeStudioRoot(
                                         navController.navigate(StudioRoutes.jobDetail(jobId))
                                     },
                                     onOpenApiSettings = { navController.navigate(StudioRoutes.API_KEYS) },
-                                    onOpenYouTubeSettings = { navController.navigate(StudioRoutes.YOUTUBE_SETTINGS) }
+                                    onOpenYouTubeSettings = { navController.navigate(StudioRoutes.YOUTUBE_SETTINGS) },
+                                    onRefreshAnalytics = { viewModel.refreshYouTubeAnalytics() }
                                 )
                             }
 
@@ -353,7 +354,8 @@ private fun AutoTubeStudioRoot(
                                     },
                                     onStopVoicePreview = voiceSettingsViewModel::stopPreview,
                                     onOpenVoiceStudio = { navController.navigate(StudioRoutes.VOICE_SETTINGS) },
-                                    onGenerateVideo = viewModel::createProjectAndGenerate
+                                    onGenerateVideo = viewModel::createProjectAndGenerate,
+                                    onGenerateBulkSeries = viewModel::createBulkProjects
                                 )
                             }
 
@@ -514,6 +516,15 @@ private fun AutoTubeStudioRoot(
                                     onOpenJobDetail = { jobId ->
                                         navController.navigate(StudioRoutes.jobDetail(jobId))
                                     },
+                                    onSearchSceneMedia = { projId, scId, q, mType, prov ->
+                                        viewModel.searchSceneMedia(projId, scId, q, mType, prov)
+                                    },
+                                    onClearSceneMediaSearch = viewModel::clearSceneMediaSearch,
+                                    onReplaceSceneMedia = { projId, scId, req, done ->
+                                        viewModel.replaceSceneMedia(projId, scId, req, done)
+                                    },
+                                    onGenerateThumbnails = viewModel::generateThumbnails,
+                                    onSelectThumbnail = viewModel::selectThumbnail,
                                     onDeleteProject = viewModel::deleteProject,
                                     onBack = { navController.popBackStack() }
                                 )

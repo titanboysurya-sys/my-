@@ -558,3 +558,151 @@ export async function uploadVideoToYouTubeResumable(
 
   return { youtubeVideoId: uploadedVideoId, videoUrl, status: finalStatus, channelName };
 }
+
+export interface YouTubeVideoAnalyticsItem {
+  videoId: string;
+  title: string;
+  thumbnailUrl: string | null;
+  publishedAt: string;
+  viewCount: number;
+  likeCount: number;
+  commentCount: number;
+  videoUrl: string;
+}
+
+export interface YouTubeChannelAnalyticsReport {
+  connected: boolean;
+  channelId: string | null;
+  channelName: string | null;
+  channelHandle: string | null;
+  subscriberCount: number;
+  totalViewCount: number;
+  videoCount: number;
+  recentVideos: YouTubeVideoAnalyticsItem[];
+  topVideo: YouTubeVideoAnalyticsItem | null;
+}
+
+/**
+ * Fetches live YouTube channel statistics and recent uploaded video performance via YouTube Data API v3
+ * using the user's connected OAuth refresh token (never mocked).
+ */
+export async function fetchConnectedChannelAnalytics(
+  userId: string,
+  accountId?: string
+): Promise<YouTubeChannelAnalyticsReport> {
+  const accounts = await listUserYouTubeAccounts(userId);
+  if (accounts.length === 0) {
+    return {
+      connected: false,
+      channelId: null,
+      channelName: null,
+      channelHandle: null,
+      subscriberCount: 0,
+      totalViewCount: 0,
+      videoCount: 0,
+      recentVideos: [],
+      topVideo: null,
+    };
+  }
+
+  const { accessToken } = await getFreshYouTubeAccessToken(userId, accountId);
+  const chanRes = await fetch(
+    'https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics,contentDetails&mine=true',
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+
+  if (!chanRes.ok) {
+    throw new Error(`YouTube Analytics channel fetch failed (HTTP ${chanRes.status}).`);
+  }
+
+  const chanData = (await chanRes.json()) as {
+    items?: Array<{
+      id: string;
+      snippet?: { title?: string; customUrl?: string };
+      statistics?: { subscriberCount?: string; viewCount?: string; videoCount?: string };
+      contentDetails?: { relatedPlaylists?: { uploads?: string } };
+    }>;
+  };
+
+  const ch = chanData.items?.[0];
+  if (!ch) {
+    return {
+      connected: false,
+      channelId: null,
+      channelName: null,
+      channelHandle: null,
+      subscriberCount: 0,
+      totalViewCount: 0,
+      videoCount: 0,
+      recentVideos: [],
+      topVideo: null,
+    };
+  }
+
+  const uploadsPlaylistId = ch.contentDetails?.relatedPlaylists?.uploads;
+  const recentVideos: YouTubeVideoAnalyticsItem[] = [];
+
+  if (uploadsPlaylistId) {
+    const plRes = await fetch(
+      `https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&playlistId=${encodeURIComponent(
+        uploadsPlaylistId
+      )}&maxResults=10`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (plRes.ok) {
+      const plJson = (await plRes.json()) as {
+        items?: Array<{ contentDetails?: { videoId?: string } }>;
+      };
+      const videoIds = (plJson.items || [])
+        .map((it) => it.contentDetails?.videoId)
+        .filter((id): id is string => Boolean(id));
+
+      if (videoIds.length > 0) {
+        const statsRes = await fetch(
+          `https://www.googleapis.com/youtube/v3/videos?part=snippet,statistics&id=${encodeURIComponent(
+            videoIds.join(',')
+          )}`,
+          { headers: { Authorization: `Bearer ${accessToken}` } }
+        );
+        if (statsRes.ok) {
+          const statsJson = (await statsRes.json()) as {
+            items?: Array<{
+              id: string;
+              snippet?: {
+                title?: string;
+                publishedAt?: string;
+                thumbnails?: { medium?: { url?: string }; high?: { url?: string } };
+              };
+              statistics?: { viewCount?: string; likeCount?: string; commentCount?: string };
+            }>;
+          };
+          for (const v of statsJson.items || []) {
+            recentVideos.push({
+              videoId: v.id,
+              title: v.snippet?.title || 'Untitled Video',
+              thumbnailUrl: v.snippet?.thumbnails?.medium?.url || v.snippet?.thumbnails?.high?.url || null,
+              publishedAt: v.snippet?.publishedAt || '',
+              viewCount: Number(v.statistics?.viewCount || 0),
+              likeCount: Number(v.statistics?.likeCount || 0),
+              commentCount: Number(v.statistics?.commentCount || 0),
+              videoUrl: `https://www.youtube.com/watch?v=${v.id}`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const sortedByViews = [...recentVideos].sort((a, b) => b.viewCount - a.viewCount);
+  return {
+    connected: true,
+    channelId: ch.id,
+    channelName: ch.snippet?.title || 'YouTube Channel',
+    channelHandle: ch.snippet?.customUrl || null,
+    subscriberCount: Number(ch.statistics?.subscriberCount || 0),
+    totalViewCount: Number(ch.statistics?.viewCount || 0),
+    videoCount: Number(ch.statistics?.videoCount || 0),
+    recentVideos,
+    topVideo: sortedByViews[0] || null,
+  };
+}

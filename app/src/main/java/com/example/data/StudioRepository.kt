@@ -36,7 +36,17 @@ import com.example.core.network.VideoJobDto
 import com.example.core.network.VoiceCatalogItemDto
 import com.example.core.network.VoicePreviewRequest
 import com.example.core.network.VoicePreviewResponse
+import com.example.core.network.BulkCreateProjectsRequest
+import com.example.core.network.BulkCreateProjectsResponse
+import com.example.core.network.GenerateThumbnailsRequest
+import com.example.core.network.GenerateThumbnailsResponse
+import com.example.core.network.ReplaceSceneMediaRequest
+import com.example.core.network.ReplaceSceneMediaResponse
+import com.example.core.network.SceneMediaSearchRequest
+import com.example.core.network.SceneMediaSearchResponse
+import com.example.core.network.SelectThumbnailRequest
 import com.example.core.network.SetDefaultYouTubeRequest
+import com.example.core.network.YouTubeChannelAnalyticsResponse
 import com.example.core.network.YouTubeDisconnectRequest
 import com.example.core.security.AuthSession
 import com.example.core.security.SecureSessionStore
@@ -492,6 +502,76 @@ class StudioRepository(
             resp.job?.let { database.jobDao().upsert(it.toEntity(uid)) }
             resp
         }
+
+    suspend fun createBulkProjects(request: BulkCreateProjectsRequest): Result<BulkCreateProjectsResponse> =
+        safeApiCall {
+            val uid = requireUserId()
+            val resp = client.backendApi().createBulkProjects(request)
+            if (resp.projects.isNotEmpty()) {
+                database.projectDao().upsertAll(
+                    resp.projects.map { p ->
+                        CachedProjectEntity(
+                            id = p.id,
+                            userId = uid,
+                            title = p.title,
+                            topic = p.topic,
+                            niche = p.niche,
+                            language = p.language,
+                            format = p.format,
+                            durationSeconds = p.durationSeconds,
+                            qualityPreset = p.qualityPreset,
+                            status = p.status,
+                            thumbnailUrl = p.thumbnailSignedUrl,
+                            videoUrl = p.videoSignedUrl,
+                            createdAt = p.createdAt
+                        )
+                    }
+                )
+            }
+            if (resp.jobs.isNotEmpty()) {
+                database.jobDao().upsertAll(resp.jobs.map { it.toEntity(uid) })
+            }
+            resp
+        }
+
+    suspend fun searchSceneReplacementMedia(
+        projectId: String,
+        sceneId: String,
+        request: SceneMediaSearchRequest
+    ): Result<SceneMediaSearchResponse> = safeApiCall {
+        client.backendApi().searchSceneMedia(projectId, sceneId, request)
+    }
+
+    suspend fun replaceSceneMedia(
+        projectId: String,
+        sceneId: String,
+        request: ReplaceSceneMediaRequest
+    ): Result<ReplaceSceneMediaResponse> = safeApiCall {
+        val uid = requireUserId()
+        val resp = client.backendApi().replaceSceneMedia(projectId, sceneId, request)
+        resp.job?.let { database.jobDao().upsert(it.toEntity(uid)) }
+        resp
+    }
+
+    suspend fun generateProjectThumbnails(
+        projectId: String,
+        headlineText: String?
+    ): Result<GenerateThumbnailsResponse> = safeApiCall {
+        client.backendApi().generateThumbnails(projectId, GenerateThumbnailsRequest(headlineText))
+    }
+
+    suspend fun selectProjectThumbnail(
+        projectId: String,
+        storagePath: String
+    ): Result<ProjectDto> = safeApiCall {
+        client.backendApi().selectThumbnail(projectId, SelectThumbnailRequest(storagePath)).project
+    }
+
+    suspend fun fetchYouTubeAnalytics(
+        accountId: String? = null
+    ): Result<YouTubeChannelAnalyticsResponse> = safeApiCall {
+        client.backendApi().getYouTubeAnalytics(accountId)
+    }
 
     suspend fun refreshJobs(): Result<List<VideoJobDto>> = safeApiCall {
         val uid = requireUserId()

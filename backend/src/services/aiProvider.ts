@@ -958,6 +958,7 @@ export async function generateSceneBreakdownWithAI(
     durationSeconds: number;
     format: '9:16' | '16:9' | '1:1';
     editingPace?: 'viral_fast' | 'balanced' | 'cinematic';
+    characterBible?: string | null;
   }
 ): Promise<GeneratedScene[]> {
   const parsedVoiceover = parseDelimitedScriptSections(params.narrationText);
@@ -965,6 +966,7 @@ export async function generateSceneBreakdownWithAI(
     parsedVoiceover.voiceoverScript || sanitizeSpokenNarration(params.narrationText) || params.narrationText;
   const visualContext =
     (params.visualInstructions || '').trim() || parsedVoiceover.videoVisualInstructions;
+  const characterBible = (params.characterBible || '').trim();
 
   const pace = params.editingPace || (params.format === '9:16' ? 'viral_fast' : 'balanced');
   const secPerScene = pace === 'viral_fast' ? 1.65 : pace === 'cinematic' ? 3.4 : 2.3;
@@ -984,6 +986,10 @@ export async function generateSceneBreakdownWithAI(
   );
   const lang = resolveLanguageMeta(params.language);
 
+  const characterRule = characterBible
+    ? `\n5. CHARACTER CONSISTENCY LOCK (MANDATORY): Whenever the main character appears, keep their EXACT appearance, clothing, age, colors, and art style from characterBible ("${characterBible}") consistent across EVERY scene's visualDescription and primaryKeyword, and use mediaTypePreference: "image".`
+    : '';
+
   const systemPrompt = `You are a precision documentary & YouTube Shorts video editor breaking a pure Voiceover Script into rapid, tightly synchronized 1-2 second micro-scenes where EVERY SINGLE CUT literally depicts the exact phrase/words spoken at that exact moment.
 RULES:
 1. VERBATIM 1:1 WORD-FOR-WORD COVERAGE: Split voiceoverScript sequentially from start to finish into ~${recommendedScenes} rapid micro-beats (~${secPerScene.toFixed(1)}s and ~${targetWordsPerBeat} words each; NEVER lump long multi-sentence paragraphs into one scene!) so concatenating all scenes[].narration reproduces 100% of voiceoverScript in exact chronological order without skipping, summarizing, adding, or translating a single word.
@@ -995,7 +1001,7 @@ RULES:
 4. SMART MEDIA TYPE ROUTING:
    - Use mediaTypePreference: "image" whenever the beat mentions a SPECIFIC named real-world person, CEO, politician, company, brand, logo, landmark, historical figure/artifact (e.g. "Jensen Huang", "Nvidia", "Taj Mahal", "Albert Einstein") OR a cartoon / animated / fictional storybook character — so real Wikimedia/Openverse photos or Lexica/AI Horde illustrations match accurately.
    - Use mediaTypePreference: "video" for concrete filmable stock actions and real-world scenes (e.g. "engineer soldering microchip", "stock ticker red screen", "doctor examining xray", "rocket launch pad fire").
-   - Use snappy transitions from ["punch", "flash", "cut", "slide", "zoom"].
+   - Use snappy transitions from ["punch", "flash", "cut", "slide", "zoom"].${characterRule}
 Return strictly valid JSON.`;
 
   const userPrompt = JSON.stringify({
@@ -1009,6 +1015,7 @@ Return strictly valid JSON.`;
     spokenWordCount: spokenWordsCount,
     recommendedSceneCount: recommendedScenes,
     maxWordsPerSceneBeat: pace === 'viral_fast' ? 8 : pace === 'balanced' ? 12 : 16,
+    characterBible: characterBible || undefined,
     voiceoverScript: cleanScript,
     videoVisualInstructionsContext: visualContext || undefined,
     requiredJsonSchema: {

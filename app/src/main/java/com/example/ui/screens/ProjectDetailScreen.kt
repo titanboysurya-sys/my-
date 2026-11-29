@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
@@ -79,14 +80,19 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.database.CachedYouTubeChannelEntity
 import com.example.core.network.PublishProjectRequest
+import com.example.core.network.ReplaceSceneMediaRequest
 import com.example.core.network.RerenderProjectRequest
+import com.example.core.network.SceneDto
 import com.example.core.network.SceneOverrideRequest
 import com.example.core.network.UpdateProjectSettingsRequest
+import com.example.ui.components.BrandingAndMixerSection
 import com.example.ui.components.MediaSourceAndLinksSection
+import com.example.ui.components.ReplaceClipSheet
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.components.StudioTimePickerDialog
 import com.example.ui.components.SubtitleStyleSelectorSection
+import com.example.ui.components.ThumbnailStudioCard
 import com.example.ui.components.ViralProductionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
@@ -127,6 +133,11 @@ fun ProjectDetailScreen(
     onOpenVoiceStudio: () -> Unit = {},
     onNotifyUser: (message: String, isError: Boolean) -> Unit,
     onOpenJobDetail: (String) -> Unit,
+    onSearchSceneMedia: (projectId: String, sceneId: String, query: String, mediaType: String, provider: String) -> Unit = { _, _, _, _, _ -> },
+    onClearSceneMediaSearch: () -> Unit = {},
+    onReplaceSceneMedia: (projectId: String, sceneId: String, request: ReplaceSceneMediaRequest, onComplete: () -> Unit) -> Unit = { _, _, _, _ -> },
+    onGenerateThumbnails: (projectId: String, headline: String?) -> Unit = { _, _ -> },
+    onSelectThumbnail: (projectId: String, storagePath: String) -> Unit = { _, _ -> },
     onDeleteProject: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -150,6 +161,7 @@ fun ProjectDetailScreen(
     val seoMap = project?.seoMetadata.orEmpty()
     val uploadMap = project?.uploadConfig.orEmpty()
     val subMap = project?.subtitleStyle.orEmpty()
+    val musicMap = project?.musicConfig.orEmpty()
 
     var publishTitle by remember(project?.id, project?.title) {
         mutableStateOf((seoMap["title"] as? String)?.ifBlank { project?.title } ?: project?.title ?: "")
@@ -241,6 +253,28 @@ fun ProjectDetailScreen(
     var editHookBannerEnabled by remember(project?.id, uploadMap["hook_banner"]) {
         mutableStateOf(uploadMap["hook_banner"] as? Boolean ?: true)
     }
+    var editWatermarkText by remember(project?.id, uploadMap["watermark_text"]) {
+        mutableStateOf(uploadMap["watermark_text"]?.toString().orEmpty())
+    }
+    var editSubscribeCtaEnabled by remember(project?.id, uploadMap["subscribe_cta_enabled"]) {
+        mutableStateOf(uploadMap["subscribe_cta_enabled"] as? Boolean ?: false)
+    }
+    var editCharacterBible by remember(project?.id, uploadMap["character_bible"]) {
+        mutableStateOf(uploadMap["character_bible"]?.toString().orEmpty())
+    }
+    var editNarrationVolume by remember(project?.id, musicMap["narration_volume"]) {
+        mutableStateOf((musicMap["narration_volume"] as? Number)?.toDouble() ?: 1.05)
+    }
+    var editMusicVolume by remember(project?.id, musicMap["music_volume"]) {
+        mutableStateOf((musicMap["music_volume"] as? Number)?.toDouble() ?: 0.16)
+    }
+    var editSfxVolume by remember(project?.id, musicMap["sfx_volume"]) {
+        mutableStateOf((musicMap["sfx_volume"] as? Number)?.toDouble() ?: 1.0)
+    }
+    var editDuckingEnabled by remember(project?.id, musicMap["ducking_enabled"]) {
+        mutableStateOf(musicMap["ducking_enabled"] as? Boolean ?: true)
+    }
+    var replacingScene by remember(project?.id) { mutableStateOf<SceneDto?>(null) }
     var regenerateVoiceOnRerender by remember { mutableStateOf(true) }
     var refetchMediaOnRerender by remember { mutableStateOf(false) }
     var expandCreativeStudio by remember(project?.id, project?.status) {
@@ -327,7 +361,37 @@ fun ProjectDetailScreen(
             sfxEnabled = editSfxEnabled,
             colorGrade = editColorGrade,
             whisperSync = editWhisperSync,
-            hookBannerEnabled = editHookBannerEnabled
+            hookBannerEnabled = editHookBannerEnabled,
+            characterBible = editCharacterBible.trim(),
+            watermarkText = editWatermarkText.trim(),
+            subscribeCtaEnabled = editSubscribeCtaEnabled,
+            narrationVolume = editNarrationVolume,
+            musicVolume = editMusicVolume,
+            sfxVolume = editSfxVolume,
+            duckingEnabled = editDuckingEnabled
+        )
+    }
+
+    replacingScene?.let { activeScene ->
+        ReplaceClipSheet(
+            scene = activeScene,
+            searchResults = uiState.sceneMediaSearchResults,
+            isSearching = uiState.isSearchingSceneMedia,
+            isReplacing = uiState.isReplacingSceneMedia,
+            onSearch = { q, mType, prov ->
+                onSearchSceneMedia(projectId, activeScene.id, q, mType, prov)
+            },
+            onReplace = { req ->
+                onReplaceSceneMedia(projectId, activeScene.id, req) {
+                    replacingScene = null
+                    onClearSceneMediaSearch()
+                }
+            },
+            onError = { msg -> onNotifyUser(msg, true) },
+            onDismiss = {
+                replacingScene = null
+                onClearSceneMediaSearch()
+            }
         )
     }
 
@@ -476,6 +540,23 @@ fun ProjectDetailScreen(
                             }
                         }
                     }
+                }
+
+                // 1b. Thumbnail Studio (3 High-CTR Variations)
+                item {
+                    ThumbnailStudioCard(
+                        defaultHeadline = publishTitle.ifBlank { project.title },
+                        currentThumbnailUrl = project.thumbnailSignedUrl,
+                        variations = uiState.thumbnailVariations,
+                        isGenerating = uiState.isGeneratingThumbnails,
+                        isApplying = uiState.isApplyingThumbnail,
+                        onGenerateVariations = { headline ->
+                            onGenerateThumbnails(projectId, headline)
+                        },
+                        onSelectVariation = { storagePath ->
+                            onSelectThumbnail(projectId, storagePath)
+                        }
+                    )
                 }
 
                 // 2. Final Pre-YouTube Review & Direct Publish Card
@@ -813,6 +894,25 @@ fun ProjectDetailScreen(
 
                             HorizontalDivider()
 
+                            BrandingAndMixerSection(
+                                watermarkText = editWatermarkText,
+                                subscribeCtaEnabled = editSubscribeCtaEnabled,
+                                characterBible = editCharacterBible,
+                                narrationVolume = editNarrationVolume,
+                                musicVolume = editMusicVolume,
+                                sfxVolume = editSfxVolume,
+                                duckingEnabled = editDuckingEnabled,
+                                onWatermarkTextChange = { editWatermarkText = it },
+                                onSubscribeCtaChange = { editSubscribeCtaEnabled = it },
+                                onCharacterBibleChange = { editCharacterBible = it },
+                                onNarrationVolumeChange = { editNarrationVolume = it },
+                                onMusicVolumeChange = { editMusicVolume = it },
+                                onSfxVolumeChange = { editSfxVolume = it },
+                                onDuckingEnabledChange = { editDuckingEnabled = it }
+                            )
+
+                            HorizontalDivider()
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -966,15 +1066,19 @@ fun ProjectDetailScreen(
                 }
             }
 
-            // 6. Scene Breakdown & Exact Voiceover-Matched Custom Media Links
+            // 6. Scene Breakdown & 1-Tap Replace Clip Browser
             if (detail.scenes.isNotEmpty()) {
+                val assetBySceneId = detail.mediaAssets
+                    .filter { !it.sceneId.isNullOrBlank() }
+                    .associateBy { it.sceneId!! }
                 item {
                     StudioSectionHeader(
-                        title = "Scenes & Exact Media Links (${detail.scenes.size})",
-                        subtitle = "Edit search keywords or paste a direct open-source HTTPS link per scene"
+                        title = "Scenes & Clip Replacement (${detail.scenes.size})",
+                        subtitle = "Tap Replace Clip on any scene to browse Pexels, Pixabay, Lexica AI, or your gallery"
                     )
                 }
                 items(detail.scenes, key = { it.id }) { scene ->
+                    val sceneAsset = assetBySceneId[scene.id]
                     Card(
                         shape = MaterialTheme.shapes.small,
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -995,6 +1099,55 @@ fun ProjectDetailScreen(
                                 )
                                 StatusPill(status = if (scene.fallbackUsed) "fallback_image" else scene.status)
                             }
+
+                            // Current matched visual preview + 1-tap Replace Clip CTA
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (!sceneAsset?.signedPreviewUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = sceneAsset?.signedPreviewUrl,
+                                        contentDescription = "Scene ${scene.sceneNumber} visual preview",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .width(96.dp)
+                                            .aspectRatio(16f / 10f)
+                                            .clip(MaterialTheme.shapes.small)
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (sceneAsset != null) {
+                                        Text(
+                                            text = "${sceneAsset.mediaType.uppercase()} • ${sceneAsset.sourceLabel ?: sceneAsset.provider}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = PipelineCyan,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { replacingScene = scene },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("replace_scene_clip_${scene.sceneNumber}"),
+                                        colors = ButtonDefaults.buttonColors(containerColor = PipelineCyan)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SwapHoriz,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Replace Clip", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+
                             Text(text = scene.narration, style = MaterialTheme.typography.bodySmall)
                             Text(
                                 text = "Visual: ${scene.visualDescription}",

@@ -35,6 +35,7 @@ export function createApp() {
     })
   );
 
+  app.use('/api/projects/:id/scenes/:sceneId/replace-media', express.json({ limit: '16mb' }));
   app.use(express.json({ limit: '2mb' }));
   app.use(apiRateLimiter);
 

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SmartDisplay
@@ -56,8 +57,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.core.database.CachedYouTubeChannelEntity
 import com.example.core.datastore.StudioAppSettings
+import com.example.core.network.BulkCreateProjectsRequest
 import com.example.core.network.CreateProjectRequest
 import com.example.core.network.TopicResearchRequest
+import com.example.ui.components.BrandingAndMixerSection
 import com.example.ui.components.MediaSourceAndLinksSection
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.components.StudioTimePickerDialog
@@ -114,11 +117,16 @@ fun CreateVideoScreen(
     onPreviewVoice: (voiceId: String, provider: String, language: String, speed: Double) -> Unit,
     onStopVoicePreview: () -> Unit,
     onOpenVoiceStudio: () -> Unit,
-    onGenerateVideo: (CreateProjectRequest) -> Unit
+    onGenerateVideo: (CreateProjectRequest) -> Unit,
+    onGenerateBulkSeries: (BulkCreateProjectsRequest) -> Unit = {}
 ) {
     var scriptMode by rememberSaveable { mutableStateOf("ai") }
     var customScript by rememberSaveable { mutableStateOf("") }
     var customScriptError by rememberSaveable { mutableStateOf(false) }
+    var bulkSeriesName by rememberSaveable { mutableStateOf("") }
+    var bulkTopicsText by rememberSaveable { mutableStateOf("") }
+    var bulkTopicsError by rememberSaveable { mutableStateOf(false) }
+    var bulkScheduleIntervalHours by rememberSaveable { mutableIntStateOf(24) }
     var topic by rememberSaveable { mutableStateOf("") }
     var selectedNiche by rememberSaveable { mutableStateOf("Facts") }
     var selectedLanguage by rememberSaveable { mutableStateOf(settings.appLanguage) }
@@ -139,6 +147,13 @@ fun CreateVideoScreen(
     var whisperSync by rememberSaveable { mutableStateOf(true) }
     var hookStyle by rememberSaveable { mutableStateOf("viral_retention") }
     var hookBannerEnabled by rememberSaveable { mutableStateOf(true) }
+    var watermarkText by rememberSaveable { mutableStateOf("") }
+    var subscribeCtaEnabled by rememberSaveable { mutableStateOf(false) }
+    var characterBible by rememberSaveable { mutableStateOf("") }
+    var narrationVolume by rememberSaveable { mutableStateOf(1.05) }
+    var musicVolume by rememberSaveable { mutableStateOf(0.16) }
+    var sfxVolume by rememberSaveable { mutableStateOf(1.0) }
+    var duckingEnabled by rememberSaveable { mutableStateOf(true) }
     var autoProduce by rememberSaveable { mutableStateOf(true) }
     var autoUpload by rememberSaveable { mutableStateOf(false) }
     var reviewBeforeUpload by rememberSaveable { mutableStateOf(true) }
@@ -254,15 +269,17 @@ fun CreateVideoScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text("Script Source", style = MaterialTheme.typography.titleMedium)
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         FilterChip(
                             selected = scriptMode == "ai",
                             onClick = {
                                 scriptMode = "ai"
                                 customScriptError = false
+                                bulkTopicsError = false
                             },
                             leadingIcon = {
                                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -272,16 +289,127 @@ fun CreateVideoScreen(
                         )
                         FilterChip(
                             selected = scriptMode == "custom",
-                            onClick = { scriptMode = "custom" },
+                            onClick = {
+                                scriptMode = "custom"
+                                bulkTopicsError = false
+                            },
                             leadingIcon = {
                                 Icon(Icons.Rounded.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
                             },
                             label = { Text("My Custom Script") },
                             modifier = Modifier.testTag("create_script_mode_custom_chip")
                         )
+                        FilterChip(
+                            selected = scriptMode == "bulk",
+                            onClick = {
+                                scriptMode = "bulk"
+                                customScriptError = false
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Bulk Series (2-7)") },
+                            modifier = Modifier.testTag("create_script_mode_bulk_chip")
+                        )
                     }
 
-                    if (scriptMode == "custom") {
+                    if (scriptMode == "bulk") {
+                        val parsedBulkTopics = remember(bulkTopicsText) {
+                            bulkTopicsText.lineSequence()
+                                .map { it.trim().removePrefix("-").removePrefix("•").trim() }
+                                .filter { it.length >= 2 }
+                                .take(7)
+                                .toList()
+                        }
+
+                        OutlinedTextField(
+                            value = bulkSeriesName,
+                            onValueChange = { if (it.length <= 80) bulkSeriesName = it },
+                            label = { Text("Series Name Prefix (optional)") },
+                            placeholder = { Text("e.g., Space Mysteries -> Space Mysteries Pt.1, Pt.2...") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("create_bulk_series_name_input")
+                        )
+
+                        OutlinedTextField(
+                            value = bulkTopicsText,
+                            onValueChange = {
+                                bulkTopicsText = it
+                                if (bulkTopicsError) bulkTopicsError = false
+                            },
+                            label = { Text("2 to 7 Episode Topics (one topic per line)") },
+                            placeholder = {
+                                Text("Why black holes bend time\nHow Europa hides a deep ocean\nWhat happens inside Jupiter's storm")
+                            },
+                            minLines = 4,
+                            maxLines = 8,
+                            isError = bulkTopicsError,
+                            supportingText = {
+                                if (bulkTopicsError) {
+                                    Text("Enter between 2 and 7 episode topics (one per line).")
+                                } else {
+                                    Text(
+                                        text = "${parsedBulkTopics.size}/7 episodes ready • Cloud workers produce & stagger all episodes automatically",
+                                        color = PipelineCyan
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("create_bulk_topics_input")
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (uiState.topicSuggestions.size >= 2) {
+                                        bulkTopicsText = uiState.topicSuggestions.take(7).joinToString("\n") { it.topic }
+                                    } else {
+                                        onResearchTopics(
+                                            TopicResearchRequest(
+                                                niche = selectedNiche,
+                                                language = selectedLanguage,
+                                                audienceCountry = defaultCountryForLanguage(selectedLanguage),
+                                                contentStyle = selectedStyle,
+                                                durationSeconds = selectedDuration,
+                                                topicType = selectedTopicType,
+                                                count = 5
+                                            )
+                                        )
+                                    }
+                                },
+                                enabled = !uiState.isResearchingTopics,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("bulk_fill_from_research_button")
+                            ) {
+                                Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    if (uiState.isResearchingTopics) "Researching Series Ideas..."
+                                    else if (uiState.topicSuggestions.size >= 2) "Fill ${uiState.topicSuggestions.size} Researched Topics"
+                                    else "AI Research 5 Series Topics"
+                                )
+                            }
+                        }
+
+                        Text("Staggered Publish Spacing (when Auto-Upload is ON)", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0 to "No Stagger", 12 to "Every 12h", 24 to "Every 24h", 48 to "Every 48h").forEach { (hrs, label) ->
+                                FilterChip(
+                                    selected = bulkScheduleIntervalHours == hrs,
+                                    onClick = { bulkScheduleIntervalHours = hrs },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    } else if (scriptMode == "custom") {
                         OutlinedTextField(
                             value = topic,
                             onValueChange = { topic = it },
@@ -632,6 +760,33 @@ fun CreateVideoScreen(
             }
         }
 
+        // Channel Branding Pack, Character Consistency Lock & Pro Audio Mixer
+        item {
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                BrandingAndMixerSection(
+                    watermarkText = watermarkText,
+                    subscribeCtaEnabled = subscribeCtaEnabled,
+                    characterBible = characterBible,
+                    narrationVolume = narrationVolume,
+                    musicVolume = musicVolume,
+                    sfxVolume = sfxVolume,
+                    duckingEnabled = duckingEnabled,
+                    onWatermarkTextChange = { watermarkText = it },
+                    onSubscribeCtaChange = { subscribeCtaEnabled = it },
+                    onCharacterBibleChange = { characterBible = it },
+                    onNarrationVolumeChange = { narrationVolume = it },
+                    onMusicVolumeChange = { musicVolume = it },
+                    onSfxVolumeChange = { sfxVolume = it },
+                    onDuckingEnabledChange = { duckingEnabled = it },
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+        }
+
         // Production, Target Channel & Scheduled YouTube Upload Options
         item {
             Card(
@@ -813,8 +968,67 @@ fun CreateVideoScreen(
 
         // Generate CTA
         item {
+            val bulkTopicsCount = remember(bulkTopicsText) {
+                bulkTopicsText.lineSequence()
+                    .map { it.trim().removePrefix("-").removePrefix("•").trim() }
+                    .filter { it.length >= 2 }
+                    .take(7)
+                    .count()
+            }
             Button(
                 onClick = {
+                    if (scriptMode == "bulk") {
+                        val parsedTopics = bulkTopicsText.lineSequence()
+                            .map { it.trim().removePrefix("-").removePrefix("•").trim() }
+                            .filter { it.length >= 2 }
+                            .take(7)
+                            .toList()
+                        if (parsedTopics.size < 2) {
+                            bulkTopicsError = true
+                            return@Button
+                        }
+                        onGenerateBulkSeries(
+                            BulkCreateProjectsRequest(
+                                topics = parsedTopics,
+                                seriesName = bulkSeriesName.trim().takeIf { it.isNotBlank() },
+                                scheduleIntervalHours = bulkScheduleIntervalHours,
+                                niche = selectedNiche,
+                                language = selectedLanguage,
+                                audienceCountry = defaultCountryForLanguage(selectedLanguage),
+                                contentStyle = selectedStyle,
+                                format = selectedFormat,
+                                durationSeconds = selectedDuration,
+                                qualityPreset = selectedQuality,
+                                voiceProvider = voiceState.selectedProvider,
+                                voiceId = voiceState.selectedVoiceId,
+                                voiceSpeed = voiceState.voiceSpeed,
+                                subtitlePreset = selectedSubtitlePreset,
+                                subtitlePosition = selectedSubtitlePosition,
+                                subtitlesEnabled = subtitlesEnabled,
+                                autoUpload = autoUpload,
+                                reviewBeforeUpload = reviewBeforeUpload,
+                                privacyStatus = privacyStatus,
+                                youtubeAccountId = if (autoUpload) selectedChannelId else null,
+                                mediaSourceMode = mediaSourceMode,
+                                editingPace = editingPace,
+                                bgmMood = bgmMood,
+                                sfxEnabled = sfxEnabled,
+                                colorGrade = colorGrade,
+                                whisperSync = whisperSync,
+                                hookStyle = hookStyle,
+                                hookBannerEnabled = hookBannerEnabled,
+                                characterBible = characterBible.trim().takeIf { it.isNotBlank() },
+                                watermarkText = watermarkText.trim().takeIf { it.isNotBlank() },
+                                subscribeCtaEnabled = subscribeCtaEnabled,
+                                narrationVolume = narrationVolume,
+                                musicVolume = musicVolume,
+                                sfxVolume = sfxVolume,
+                                duckingEnabled = duckingEnabled
+                            )
+                        )
+                        return@Button
+                    }
+
                     val trimmedCustom = customScript.trim()
                     if (scriptMode == "custom" && trimmedCustom.length < 10) {
                         customScriptError = true
@@ -869,7 +1083,14 @@ fun CreateVideoScreen(
                             colorGrade = colorGrade,
                             whisperSync = whisperSync,
                             hookStyle = hookStyle,
-                            hookBannerEnabled = hookBannerEnabled
+                            hookBannerEnabled = hookBannerEnabled,
+                            characterBible = characterBible.trim().takeIf { it.isNotBlank() },
+                            watermarkText = watermarkText.trim().takeIf { it.isNotBlank() },
+                            subscribeCtaEnabled = subscribeCtaEnabled,
+                            narrationVolume = narrationVolume,
+                            musicVolume = musicVolume,
+                            sfxVolume = sfxVolume,
+                            duckingEnabled = duckingEnabled
                         )
                     )
                 },
@@ -887,11 +1108,20 @@ fun CreateVideoScreen(
                         color = MaterialTheme.colorScheme.onPrimary
                     )
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text("Starting Cloud Pipeline...")
+                    Text(if (scriptMode == "bulk") "Queueing Series..." else "Starting Cloud Pipeline...")
                 } else {
-                    Icon(Icons.Rounded.RocketLaunch, contentDescription = null)
+                    Icon(
+                        imageVector = if (scriptMode == "bulk") Icons.Rounded.Layers else Icons.Rounded.RocketLaunch,
+                        contentDescription = null
+                    )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Generate Video", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = if (scriptMode == "bulk")
+                            "Queue ${bulkTopicsCount.coerceAtLeast(2)} Series Episodes"
+                        else
+                            "Generate Video",
+                        style = MaterialTheme.typography.titleMedium
+                    )
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))

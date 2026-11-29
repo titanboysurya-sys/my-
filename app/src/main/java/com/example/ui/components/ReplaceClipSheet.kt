@@ -204,31 +204,92 @@ fun ReplaceClipSheet(
                 }
             }
 
-            // Search input + Search button
+            // Original AI Prompt Display + Editable Search Input
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        label = { Text("Search Prompt (Pexels, Pixabay, Lexica...)") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("replace_clip_search_input")
-                    )
-                    Button(
-                        onClick = { onSearch(query, selectedMediaType, selectedProvider) },
-                        enabled = !isSearching && !busy,
-                        modifier = Modifier
-                            .height(54.dp)
-                            .testTag("replace_clip_search_button"),
-                        colors = ButtonDefaults.buttonColors(containerColor = PipelineCyan)
+                val aiKeyword = scene.primaryKeyword.trim()
+                val aiVisualPrompt = scene.visualDescription.trim()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (aiVisualPrompt.isNotBlank() || aiKeyword.isNotBlank()) {
+                        Card(
+                            shape = MaterialTheme.shapes.small,
+                            colors = CardDefaults.cardColors(
+                                containerColor = PipelineCyan.copy(alpha = 0.08f)
+                            ),
+                            border = BorderStroke(1.dp, PipelineCyan.copy(alpha = 0.35f))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Original Segment AI Prompt",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PipelineCyan,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = aiVisualPrompt.ifBlank { aiKeyword },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (aiKeyword.isNotBlank() && aiVisualPrompt.isNotBlank() && !aiKeyword.equals(aiVisualPrompt, ignoreCase = true)) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        FilterChip(
+                                            selected = query.trim().equals(aiKeyword, ignoreCase = true),
+                                            onClick = {
+                                                query = aiKeyword
+                                                onSearch(aiKeyword, selectedMediaType, selectedProvider)
+                                            },
+                                            label = { Text("Use Keyword") },
+                                            modifier = Modifier.testTag("replace_use_ai_keyword_chip")
+                                        )
+                                        FilterChip(
+                                            selected = query.trim().equals(aiVisualPrompt.take(100), ignoreCase = true),
+                                            onClick = {
+                                                val qPrompt = aiVisualPrompt.take(100)
+                                                query = qPrompt
+                                                onSearch(qPrompt, selectedMediaType, selectedProvider)
+                                            },
+                                            label = { Text("Use Full AI Prompt") },
+                                            modifier = Modifier.testTag("replace_use_ai_visual_chip")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Search clips")
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            label = { Text("Search Prompt (Pexels, Pixabay, Lexica...)") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("replace_clip_search_input")
+                        )
+                        Button(
+                            onClick = { onSearch(query, selectedMediaType, selectedProvider) },
+                            enabled = !isSearching && !busy,
+                            modifier = Modifier
+                                .height(54.dp)
+                                .testTag("replace_clip_search_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = PipelineCyan)
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Search clips")
+                        }
                     }
                 }
             }

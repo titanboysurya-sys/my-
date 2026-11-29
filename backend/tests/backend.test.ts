@@ -50,6 +50,7 @@ import {
   buildSynchronizedSrt,
   buildUnifiedAlignedTimeline,
   calibrateClipDurations,
+  generateThumbnailVariationsFromVideo,
   normalizeColorGrade,
   normalizeEditingPace,
   normalizeSubtitlePreset,
@@ -1408,5 +1409,66 @@ test('resolveRenderEncodingProfile optimizes 5-10m Render videos against timeout
     await fs.rm(workDir, { recursive: true, force: true });
   }
 });
+
+test('Character bible anchoring, Watermark/Subscribe CTA ASS overlays, and 3-style Thumbnail Studio variations work cleanly', async () => {
+  const anchoredQuery = buildAiVisualSearchQuery(
+    'exploring glowing cave',
+    'Boy holding lantern in cave',
+    true,
+    'Pixar-style curious 8-year-old boy in yellow hoodie'
+  );
+  assert.ok(anchoredQuery.includes('Pixar-style curious 8-year-old boy'), 'Character bible must anchor AI visual query');
+
+  const ass = buildSynchronizedAss(
+    [{ sceneNumber: 1, localMediaPath: 'a.mp4', mediaType: 'video', durationSec: 8, subtitleText: 'Hello world from AutoTube' }],
+    {
+      enabled: false,
+      burnIn: true,
+      preset: 'mrbeast',
+      fontSize: 44,
+      primaryColor: '#FFFFFF',
+      outlineColor: '#000000',
+      position: 'bottom_safe',
+    },
+    '9:16',
+    '1080p',
+    {
+      watermarkText: '@AutoTubePro',
+      subscribeCtaEnabled: true,
+    }
+  );
+  assert.ok(ass.includes('Style: Watermark'), 'ASS must declare Watermark style');
+  assert.ok(ass.includes('Style: SubscribeCta'), 'ASS must declare SubscribeCta style');
+  assert.ok(ass.includes('@AutoTubePro'), 'ASS must include user watermark handle');
+  assert.ok(ass.includes('LIKE & SUBSCRIBE'), 'ASS must emit Subscribe CTA end-card');
+
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'autotube-thumb-studio-'));
+  try {
+    const execFileAsync = promisify(execFile);
+    const sampleVid = path.join(workDir, 'sample.mp4');
+    await execFileAsync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=15:duration=6',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', sampleVid,
+    ]);
+    const variations = await generateThumbnailVariationsFromVideo({
+      workDir,
+      videoPath: sampleVid,
+      headlineText: 'THIS CHANGES EVERYTHING',
+      durationSec: 6,
+    });
+    assert.equal(variations.length, 3);
+    assert.deepEqual(
+      variations.map((v) => v.styleId),
+      ['viral_yellow', 'crimson_alert', 'cyber_cyan']
+    );
+    for (const v of variations) {
+      const stat = await fs.stat(v.localPath);
+      assert.ok(stat.size > 4000, `Thumbnail ${v.styleId} should be a valid non-empty JPEG`);
+    }
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true });
+  }
+});
+
 
 

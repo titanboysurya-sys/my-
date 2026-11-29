@@ -5,8 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,20 +20,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SmartDisplay
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
@@ -47,13 +36,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -73,7 +60,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -88,6 +74,7 @@ import com.example.core.network.UpdateProjectSettingsRequest
 import com.example.ui.components.BrandingAndMixerSection
 import com.example.ui.components.MediaSourceAndLinksSection
 import com.example.ui.components.ReplaceClipSheet
+import com.example.ui.components.SceneTimelineCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.components.StudioTimePickerDialog
@@ -97,22 +84,16 @@ import com.example.ui.components.ViralProductionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
 import com.example.ui.components.downloadVideoWithManager
-import com.example.ui.components.format24hTo12hDisplay
-import com.example.ui.components.formatHourMinute24
-import com.example.ui.components.formatIsoToLocalDisplay
-import com.example.ui.components.formatLocalDateSummary
 import com.example.ui.components.parseCustomMediaLinks
 import com.example.ui.components.shareVideoLink
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
-import com.example.ui.theme.StudioAmber
-import com.example.ui.theme.StudioEmerald
 import com.example.ui.viewmodel.StudioUiState
 import com.example.ui.viewmodel.VoiceSettingsUiState
 import java.util.Calendar
 import java.util.TimeZone
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProjectDetailScreen(
     projectId: String,
@@ -151,13 +132,11 @@ fun ProjectDetailScreen(
     val project = detail?.project
     val latestScript = detail?.scripts?.firstOrNull()
 
-    // Script editor state
     var scriptText by remember(latestScript?.id) {
         mutableStateOf(latestScript?.narrationText ?: latestScript?.scriptText ?: "")
     }
     var tone by remember { mutableStateOf("engaging") }
 
-    // YouTube review & publish metadata state
     val seoMap = project?.seoMetadata.orEmpty()
     val uploadMap = project?.uploadConfig.orEmpty()
     val subMap = project?.subtitleStyle.orEmpty()
@@ -178,9 +157,7 @@ fun ProjectDetailScreen(
     }
     var selectedChannelId by remember(project?.id, channels) {
         val existingCh = uploadMap["youtube_account_id"]?.toString()?.takeIf { it.isNotBlank() }
-        mutableStateOf(
-            existingCh ?: channels.firstOrNull { it.isDefault }?.id ?: channels.firstOrNull()?.id
-        )
+        mutableStateOf(existingCh ?: channels.firstOrNull { it.isDefault }?.id ?: channels.firstOrNull()?.id)
     }
     var schedulePublishLater by remember(project?.id) { mutableStateOf(false) }
 
@@ -209,7 +186,6 @@ fun ProjectDetailScreen(
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
 
-    // Voice, Subtitles & Open-Source Media settings state
     var editVoiceProvider by remember(project?.id, project?.voiceProvider) {
         mutableStateOf(project?.voiceProvider ?: "gemini_tts")
     }
@@ -281,7 +257,6 @@ fun ProjectDetailScreen(
         mutableStateOf(project?.status == "ready_for_review")
     }
 
-    // Per-scene keyword & custom open-source URL overrides
     val sceneKeywordsMap = remember(project?.id, detail?.scenes?.size) {
         mutableStateMapOf<String, String>().apply {
             detail?.scenes?.forEach { sc -> this[sc.id] = sc.primaryKeyword }
@@ -402,7 +377,6 @@ fun ProjectDetailScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Header Row
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -435,9 +409,7 @@ fun ProjectDetailScreen(
                         }
                     }
                 }
-                IconButton(
-                    onClick = { onLoadDetail(projectId) }
-                ) {
+                IconButton(onClick = { onLoadDetail(projectId) }) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Refresh project")
                 }
                 IconButton(
@@ -467,82 +439,34 @@ fun ProjectDetailScreen(
                 }
             }
         } else if (detail != null && project != null) {
-            // 1. Rendered MP4 Player + Download MP4 / Share Actions
             if (!project.videoSignedUrl.isNullOrBlank()) {
                 item {
-                    Card(
-                        shape = MaterialTheme.shapes.medium,
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(
-                            1.dp,
-                            if (project.status == "ready_for_review") StudioAmber else MaterialTheme.colorScheme.outline
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Rendered Video Preview", style = MaterialTheme.typography.titleMedium)
-                                StatusPill(status = project.status)
-                            }
-
-                            Media3VideoPlayer(
-                                videoUrl = project.videoSignedUrl,
-                                format = project.format
+                    ProjectVideoPreviewCard(
+                        project = project,
+                        videoUrl = project.videoSignedUrl,
+                        onDownload = {
+                            val ok = downloadVideoWithManager(context, project.videoSignedUrl, project.title)
+                            onNotifyUser(
+                                if (ok) "Downloading MP4 to your phone's Downloads folder..."
+                                else "Could not start MP4 download. Check network and retry.",
+                                !ok
                             )
+                        },
+                        onShare = { shareVideoLink(context, project.videoSignedUrl, project.title) }
+                    )
+                }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        val ok = downloadVideoWithManager(
-                                            context = context,
-                                            videoUrl = project.videoSignedUrl,
-                                            title = project.title
-                                        )
-                                        if (ok) {
-                                            onNotifyUser("Downloading MP4 to your phone's Downloads folder...", false)
-                                        } else {
-                                            onNotifyUser("Could not start MP4 download. Check network and retry.", true)
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .weight(1.3f)
-                                        .height(48.dp)
-                                        .testTag("project_download_mp4_button"),
-                                    colors = ButtonDefaults.buttonColors(containerColor = PipelineCyan)
-                                ) {
-                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Download MP4", fontWeight = FontWeight.SemiBold)
-                                }
-
-                                OutlinedButton(
-                                    onClick = {
-                                        shareVideoLink(context, project.videoSignedUrl, project.title)
-                                    },
-                                    modifier = Modifier
-                                        .weight(0.9f)
-                                        .height(48.dp)
-                                        .testTag("project_share_video_button")
-                                ) {
-                                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Share")
-                                }
-                            }
-                        }
+                if (detail.scenes.isNotEmpty()) {
+                    item {
+                        SceneTimelineCard(
+                            scenes = detail.scenes,
+                            mediaAssets = detail.mediaAssets,
+                            selectedSceneId = replacingScene?.id,
+                            onSelectSegmentToReplace = { segment -> replacingScene = segment }
+                        )
                     }
                 }
 
-                // 1b. Thumbnail Studio (3 High-CTR Variations)
                 item {
                     ThumbnailStudioCard(
                         defaultHeadline = publishTitle.ifBlank { project.title },
@@ -550,219 +474,75 @@ fun ProjectDetailScreen(
                         variations = uiState.thumbnailVariations,
                         isGenerating = uiState.isGeneratingThumbnails,
                         isApplying = uiState.isApplyingThumbnail,
-                        onGenerateVariations = { headline ->
-                            onGenerateThumbnails(projectId, headline)
-                        },
-                        onSelectVariation = { storagePath ->
-                            onSelectThumbnail(projectId, storagePath)
-                        }
+                        onGenerateVariations = { headline -> onGenerateThumbnails(projectId, headline) },
+                        onSelectVariation = { storagePath -> onSelectThumbnail(projectId, storagePath) }
                     )
                 }
 
-                // 2. Final Pre-YouTube Review & Direct Publish Card
                 item {
-                    val isAwaitingReview = project.status == "ready_for_review"
-                    Card(
-                        shape = MaterialTheme.shapes.medium,
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(
-                            width = if (isAwaitingReview) 1.5.dp else 1.dp,
-                            color = if (isAwaitingReview) StudioEmerald else MaterialTheme.colorScheme.outline
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CloudUpload,
-                                    contentDescription = null,
-                                    tint = if (isAwaitingReview) StudioEmerald else SignalCrimson
+                    ProjectPublishCard(
+                        isAwaitingReview = project.status == "ready_for_review",
+                        isLoading = uiState.isLoading,
+                        publishTitle = publishTitle,
+                        publishDescription = publishDescription,
+                        publishTagsCsv = publishTagsCsv,
+                        publishPrivacy = publishPrivacy,
+                        channels = channels,
+                        selectedChannelId = selectedChannelId,
+                        schedulePublishLater = schedulePublishLater,
+                        scheduledDateMillis = scheduledDateMillis,
+                        scheduledHour = scheduledHour,
+                        scheduledMinute = scheduledMinute,
+                        computedPublishAtIso = computedPublishAtIso,
+                        onTitleChange = { publishTitle = it },
+                        onDescriptionChange = { publishDescription = it },
+                        onTagsChange = { publishTagsCsv = it },
+                        onPrivacyChange = { publishPrivacy = it },
+                        onSelectChannel = { selectedChannelId = it },
+                        onScheduleLaterChange = { schedulePublishLater = it },
+                        onPickDate = { showDatePicker = true },
+                        onPickTime = { showTimePicker = true },
+                        onPublishClick = {
+                            onPublishProject(
+                                projectId,
+                                PublishProjectRequest(
+                                    title = publishTitle.trim().takeIf { it.isNotBlank() },
+                                    description = publishDescription.trim(),
+                                    tags = publishTagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(25),
+                                    privacyStatus = if (schedulePublishLater) "private" else publishPrivacy,
+                                    scheduledPublishTime = computedPublishAtIso,
+                                    youtubeAccountId = selectedChannelId
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (isAwaitingReview)
-                                            "Final Review & Approve for YouTube"
-                                        else
-                                            "Push Rendered Video to YouTube",
-                                        style = MaterialTheme.typography.titleMedium
-                                    )
-                                    Text(
-                                        text = if (isAwaitingReview)
-                                            "Watch the preview above. Edit title/tags or customize voice & subtitles below before pushing live."
-                                        else
-                                            "Uploads your already-rendered MP4 directly to YouTube without re-rendering.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = publishTitle,
-                                onValueChange = { publishTitle = it },
-                                label = { Text("YouTube Video Title") },
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("publish_title_input")
                             )
-
-                            OutlinedTextField(
-                                value = publishDescription,
-                                onValueChange = { publishDescription = it },
-                                label = { Text("YouTube Description") },
-                                minLines = 2,
-                                maxLines = 4,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("publish_description_input")
-                            )
-
-                            OutlinedTextField(
-                                value = publishTagsCsv,
-                                onValueChange = { publishTagsCsv = it },
-                                label = { Text("Tags (comma-separated)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-
-                            if (channels.isNotEmpty()) {
-                                Text("Target YouTube Channel", style = MaterialTheme.typography.labelLarge)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    channels.forEach { ch ->
-                                        FilterChip(
-                                            selected = selectedChannelId == ch.id,
-                                            onClick = { selectedChannelId = ch.id },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Rounded.SmartDisplay,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            },
-                                            label = { Text(ch.channelName) }
-                                        )
-                                    }
-                                }
-                            } else {
-                                Text(
-                                    text = "Connect a YouTube channel in Settings -> YouTube before pushing.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = StudioAmber
-                                )
-                            }
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = !schedulePublishLater,
-                                    onClick = { schedulePublishLater = false },
-                                    label = { Text("Publish Now") }
-                                )
-                                FilterChip(
-                                    selected = schedulePublishLater,
-                                    onClick = { schedulePublishLater = true },
-                                    label = { Text("Schedule Date & Time") }
-                                )
-                            }
-
-                            if (schedulePublishLater) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { showDatePicker = true },
-                                        modifier = Modifier.weight(1f).height(48.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(formatLocalDateSummary(scheduledDateMillis), maxLines = 1)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { showTimePicker = true },
-                                        modifier = Modifier.weight(0.85f).height(48.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(format24hTo12hDisplay(formatHourMinute24(scheduledHour, scheduledMinute)))
-                                    }
-                                }
-                                formatIsoToLocalDisplay(computedPublishAtIso)?.let { label ->
-                                    Text(
-                                        text = "Scheduled publish time: $label",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = PipelineCyan
-                                    )
-                                }
-                            } else {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("private" to "Private", "unlisted" to "Unlisted", "public" to "Public").forEach { (p, label) ->
-                                        FilterChip(
-                                            selected = publishPrivacy == p,
-                                            onClick = { publishPrivacy = p },
-                                            label = { Text(label) }
-                                        )
-                                    }
-                                }
-                            }
-
-                            Button(
-                                onClick = {
-                                    onPublishProject(
-                                        projectId,
-                                        PublishProjectRequest(
-                                            title = publishTitle.trim().takeIf { it.isNotBlank() },
-                                            description = publishDescription.trim(),
-                                            tags = publishTagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(25),
-                                            privacyStatus = if (schedulePublishLater) "private" else publishPrivacy,
-                                            scheduledPublishTime = computedPublishAtIso,
-                                            youtubeAccountId = selectedChannelId
-                                        )
-                                    )
-                                },
-                                enabled = !uiState.isLoading && channels.isNotEmpty(),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(52.dp)
-                                    .testTag("approve_push_youtube_button"),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isAwaitingReview) StudioEmerald else SignalCrimson
-                                )
-                            ) {
-                                Icon(Icons.Rounded.CloudUpload, contentDescription = null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (isAwaitingReview)
-                                        "Approve & Push to YouTube"
-                                    else
-                                        "Upload to YouTube Now",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                            }
                         }
+                    )
+                }
+            } else {
+                if (!project.thumbnailSignedUrl.isNullOrBlank()) {
+                    item {
+                        AsyncImage(
+                            model = project.thumbnailSignedUrl,
+                            contentDescription = project.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .clip(MaterialTheme.shapes.medium)
+                        )
                     }
                 }
-            } else if (!project.thumbnailSignedUrl.isNullOrBlank()) {
-                item {
-                    AsyncImage(
-                        model = project.thumbnailSignedUrl,
-                        contentDescription = project.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(16f / 9f)
-                            .clip(MaterialTheme.shapes.medium)
-                    )
+                if (detail.scenes.isNotEmpty()) {
+                    item {
+                        SceneTimelineCard(
+                            scenes = detail.scenes,
+                            mediaAssets = detail.mediaAssets,
+                            selectedSceneId = replacingScene?.id,
+                            onSelectSegmentToReplace = { segment -> replacingScene = segment }
+                        )
+                    }
                 }
             }
 
-            // 3. Link to Active Pipeline Job Timeline
             detail.jobs.firstOrNull()?.let { latestJob ->
                 item {
                     OutlinedButton(
@@ -779,7 +559,6 @@ fun ProjectDetailScreen(
                 }
             }
 
-            // 4. Edit Voice, Colorful Subtitles & Open-Source Media Links + Re-Render
             item {
                 Card(
                     shape = MaterialTheme.shapes.medium,
@@ -805,7 +584,7 @@ fun ProjectDetailScreen(
                                 Icon(Icons.Rounded.Tune, contentDescription = null, tint = PipelineCyan)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
-                                    Text("Customize Voice, Subtitles & Media Links", style = MaterialTheme.typography.titleMedium)
+                                    Text("Customize Voice, Subtitles & Branding", style = MaterialTheme.typography.titleMedium)
                                     Text(
                                         text = "Voice: $editVoiceId • Style: ${editSubtitlePreset.uppercase()} • Tap to edit & re-render",
                                         style = MaterialTheme.typography.bodySmall,
@@ -821,7 +600,6 @@ fun ProjectDetailScreen(
 
                         if (expandCreativeStudio) {
                             HorizontalDivider()
-
                             VoiceSelectorSection(
                                 selectedProvider = editVoiceProvider,
                                 selectedVoiceId = editVoiceId,
@@ -848,9 +626,7 @@ fun ProjectDetailScreen(
                                 onStopPreview = onStopVoicePreview,
                                 onOpenFullVoiceStudio = onOpenVoiceStudio
                             )
-
                             HorizontalDivider()
-
                             SubtitleStyleSelectorSection(
                                 enabled = editSubtitlesEnabled,
                                 selectedPreset = editSubtitlePreset,
@@ -859,9 +635,7 @@ fun ProjectDetailScreen(
                                 onPresetChange = { editSubtitlePreset = it },
                                 onPositionChange = { editSubtitlePosition = it }
                             )
-
                             HorizontalDivider()
-
                             MediaSourceAndLinksSection(
                                 mediaSourceMode = editMediaSourceMode,
                                 customLinksText = editCustomLinksText,
@@ -874,9 +648,7 @@ fun ProjectDetailScreen(
                                     if (it.isNotBlank()) refetchMediaOnRerender = true
                                 }
                             )
-
                             HorizontalDivider()
-
                             ViralProductionControlsSection(
                                 editingPace = editEditingPace,
                                 bgmMood = editBgmMood,
@@ -891,9 +663,7 @@ fun ProjectDetailScreen(
                                 onWhisperSyncChange = { editWhisperSync = it },
                                 onHookBannerEnabledChange = { editHookBannerEnabled = it }
                             )
-
                             HorizontalDivider()
-
                             BrandingAndMixerSection(
                                 watermarkText = editWatermarkText,
                                 subscribeCtaEnabled = editSubscribeCtaEnabled,
@@ -910,9 +680,7 @@ fun ProjectDetailScreen(
                                 onSfxVolumeChange = { editSfxVolume = it },
                                 onDuckingEnabledChange = { editDuckingEnabled = it }
                             )
-
                             HorizontalDivider()
-
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -929,15 +697,12 @@ fun ProjectDetailScreen(
                                 )
                                 Text("Refetch Visual Media", style = MaterialTheme.typography.bodySmall)
                             }
-
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedButton(
-                                    onClick = {
-                                        onSaveSettingsAndRerender(projectId, buildSettingsPayload(), null)
-                                    },
+                                    onClick = { onSaveSettingsAndRerender(projectId, buildSettingsPayload(), null) },
                                     enabled = !uiState.isLoading,
                                     modifier = Modifier
                                         .weight(0.9f)
@@ -978,95 +743,17 @@ fun ProjectDetailScreen(
                 }
             }
 
-            // 5. Script Editor Card
             item {
-                Card(
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Script Editor (v${latestScript?.version ?: 1})",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = "${scriptText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.size} words",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = PipelineCyan
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = scriptText,
-                            onValueChange = { scriptText = it },
-                            label = { Text("Spoken Narration Script") },
-                            minLines = 5,
-                            maxLines = 12,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("script_editor_input")
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    onSaveScript(projectId, scriptText, project.title, false)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("script_save_button")
-                            ) {
-                                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Save")
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    onRegenerateScript(projectId, tone, project.durationSeconds)
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("script_regenerate_button")
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Regenerate")
-                            }
-                        }
-
-                        Button(
-                            onClick = {
-                                onSaveScript(projectId, scriptText, project.title, true)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("script_approve_continue_button"),
-                            colors = ButtonDefaults.buttonColors(containerColor = StudioEmerald)
-                        ) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Approve Script & Continue Production")
-                        }
-                    }
-                }
+                ProjectScriptEditorCard(
+                    version = latestScript?.version ?: 1,
+                    scriptText = scriptText,
+                    onScriptChange = { scriptText = it },
+                    onSave = { onSaveScript(projectId, scriptText, project.title, false) },
+                    onRegenerate = { onRegenerateScript(projectId, tone, project.durationSeconds) },
+                    onApproveAndContinue = { onSaveScript(projectId, scriptText, project.title, true) }
+                )
             }
 
-            // 6. Scene Breakdown & 1-Tap Replace Clip Browser
             if (detail.scenes.isNotEmpty()) {
                 val assetBySceneId = detail.mediaAssets
                     .filter { !it.sceneId.isNullOrBlank() }
@@ -1074,106 +761,20 @@ fun ProjectDetailScreen(
                 item {
                     StudioSectionHeader(
                         title = "Scenes & Clip Replacement (${detail.scenes.size})",
-                        subtitle = "Tap Replace Clip on any scene to browse Pexels, Pixabay, Lexica AI, or your gallery"
+                        subtitle = "Tap Replace Clip on any scene or segment in the timeline above"
                     )
                 }
                 items(detail.scenes, key = { it.id }) { scene ->
-                    val sceneAsset = assetBySceneId[scene.id]
-                    Card(
-                        shape = MaterialTheme.shapes.small,
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Scene ${scene.sceneNumber} (${scene.duration}s)",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                StatusPill(status = if (scene.fallbackUsed) "fallback_image" else scene.status)
-                            }
-
-                            // Current matched visual preview + 1-tap Replace Clip CTA
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (!sceneAsset?.signedPreviewUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = sceneAsset?.signedPreviewUrl,
-                                        contentDescription = "Scene ${scene.sceneNumber} visual preview",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .width(96.dp)
-                                            .aspectRatio(16f / 10f)
-                                            .clip(MaterialTheme.shapes.small)
-                                    )
-                                }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    if (sceneAsset != null) {
-                                        Text(
-                                            text = "${sceneAsset.mediaType.uppercase()} • ${sceneAsset.sourceLabel ?: sceneAsset.provider}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = PipelineCyan,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                    Button(
-                                        onClick = { replacingScene = scene },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .testTag("replace_scene_clip_${scene.sceneNumber}"),
-                                        colors = ButtonDefaults.buttonColors(containerColor = PipelineCyan)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.SwapHoriz,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Replace Clip", fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-
-                            Text(text = scene.narration, style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                text = "Visual: ${scene.visualDescription}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            OutlinedTextField(
-                                value = sceneKeywordsMap[scene.id] ?: scene.primaryKeyword,
-                                onValueChange = { sceneKeywordsMap[scene.id] = it },
-                                label = { Text("Search Query") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = sceneCustomUrlMap[scene.id].orEmpty(),
-                                onValueChange = { sceneCustomUrlMap[scene.id] = it },
-                                label = { Text("Custom Open-Source Media URL (HTTPS, optional)") },
-                                placeholder = { Text("https://commons.wikimedia.org/wiki/File:...") },
-                                leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
+                    ProjectSceneItemCard(
+                        scene = scene,
+                        sceneAsset = assetBySceneId[scene.id],
+                        keywordValue = sceneKeywordsMap[scene.id] ?: scene.primaryKeyword,
+                        customUrlValue = sceneCustomUrlMap[scene.id].orEmpty(),
+                        onKeywordChange = { sceneKeywordsMap[scene.id] = it },
+                        onCustomUrlChange = { sceneCustomUrlMap[scene.id] = it },
+                        onReplaceClipClick = { replacingScene = scene }
+                    )
                 }
-
                 item {
                     Button(
                         onClick = {

@@ -1,13 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,14 +12,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.EditNote
-import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.RocketLaunch
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -33,12 +22,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -51,7 +36,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -69,14 +53,8 @@ import com.example.ui.components.ViralProductionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
 import com.example.ui.components.defaultCountryForLanguage
-import com.example.ui.components.format24hTo12hDisplay
-import com.example.ui.components.formatHourMinute24
-import com.example.ui.components.formatIsoToLocalDisplay
-import com.example.ui.components.formatLocalDateSummary
 import com.example.ui.components.parseCustomMediaLinks
-import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
-import com.example.ui.theme.StudioAmber
 import com.example.ui.viewmodel.StudioUiState
 import com.example.ui.viewmodel.VoiceSettingsUiState
 import java.util.Calendar
@@ -103,7 +81,7 @@ val STUDIO_CONTENT_STYLES = listOf(
     "documentary", "cartoon", "storytelling", "fast_facts", "explainer", "news_brief", "cinematic"
 )
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateVideoScreen(
     settings: StudioAppSettings,
@@ -159,7 +137,6 @@ fun CreateVideoScreen(
     var reviewBeforeUpload by rememberSaveable { mutableStateOf(true) }
     var privacyStatus by rememberSaveable { mutableStateOf("private") }
 
-    // Target YouTube channel selector (prevents accidental upload to wrong/multiple channels)
     val defaultChannelId = channels.firstOrNull { it.isDefault }?.id ?: channels.firstOrNull()?.id
     var selectedChannelId by rememberSaveable { mutableStateOf(defaultChannelId) }
     LaunchedEffect(channels) {
@@ -168,7 +145,6 @@ fun CreateVideoScreen(
         }
     }
 
-    // Optional Scheduled Publish Date & Time (YouTube status.publishAt)
     var schedulePublishLater by rememberSaveable { mutableStateOf(false) }
     val initialScheduleCal = remember {
         Calendar.getInstance().apply {
@@ -196,14 +172,8 @@ fun CreateVideoScreen(
     var showTimePicker by remember { mutableStateOf(false) }
 
     val computedPublishAtIso = if (autoUpload && schedulePublishLater) {
-        buildUtcIsoFromLocalDateTime(
-            dateMillisUtcMidnight = scheduledDateMillis,
-            hour24 = scheduledHour,
-            minute = scheduledMinute
-        )
-    } else {
-        null
-    }
+        buildUtcIsoFromLocalDateTime(scheduledDateMillis, scheduledHour, scheduledMinute)
+    } else null
 
     if (showDatePicker) {
         val datePickerState = rememberDatePickerState(initialSelectedDateMillis = scheduledDateMillis)
@@ -247,428 +217,83 @@ fun CreateVideoScreen(
         item {
             StudioSectionHeader(
                 title = "Create Automated Video",
-                subtitle = "Enter a topic manually or research verified trending/news topics via Gemini + RSS"
+                subtitle = "Enter a topic manually, paste your own script, or batch-queue a 2-7 episode series"
             )
         }
 
-        // Script Source Mode + Topic Input or Custom User Script
         item {
-            val customWordCount = remember(customScript) {
-                customScript.trim().split(Regex("\\s+")).count { it.isNotBlank() }
-            }
-            val estimatedCustomSec = remember(customWordCount) {
-                if (customWordCount == 0) 0 else (customWordCount / 2.35).toInt().coerceIn(10, 1800)
-            }
-            Card(
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Script Source", style = MaterialTheme.typography.titleMedium)
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterChip(
-                            selected = scriptMode == "ai",
-                            onClick = {
-                                scriptMode = "ai"
-                                customScriptError = false
-                                bulkTopicsError = false
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text("AI Viral Script") },
-                            modifier = Modifier.testTag("create_script_mode_ai_chip")
+            CreateScriptSourceCard(
+                scriptMode = scriptMode,
+                topic = topic,
+                customScript = customScript,
+                customScriptError = customScriptError,
+                bulkSeriesName = bulkSeriesName,
+                bulkTopicsText = bulkTopicsText,
+                bulkTopicsError = bulkTopicsError,
+                bulkScheduleIntervalHours = bulkScheduleIntervalHours,
+                selectedTopicType = selectedTopicType,
+                isResearchingTopics = uiState.isResearchingTopics,
+                topicSuggestions = uiState.topicSuggestions,
+                onScriptModeChange = {
+                    scriptMode = it
+                    customScriptError = false
+                    bulkTopicsError = false
+                },
+                onTopicChange = { topic = it },
+                onCustomScriptChange = {
+                    customScript = it
+                    if (customScriptError && it.trim().length >= 10) customScriptError = false
+                },
+                onBulkSeriesNameChange = { bulkSeriesName = it },
+                onBulkTopicsTextChange = {
+                    bulkTopicsText = it
+                    if (bulkTopicsError) bulkTopicsError = false
+                },
+                onBulkScheduleIntervalChange = { bulkScheduleIntervalHours = it },
+                onTopicTypeChange = { selectedTopicType = it },
+                onResearchClick = { count ->
+                    onResearchTopics(
+                        TopicResearchRequest(
+                            niche = selectedNiche,
+                            language = selectedLanguage,
+                            audienceCountry = defaultCountryForLanguage(selectedLanguage),
+                            contentStyle = selectedStyle,
+                            durationSeconds = selectedDuration,
+                            topicType = selectedTopicType,
+                            count = count
                         )
-                        FilterChip(
-                            selected = scriptMode == "custom",
-                            onClick = {
-                                scriptMode = "custom"
-                                bulkTopicsError = false
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.EditNote, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text("My Custom Script") },
-                            modifier = Modifier.testTag("create_script_mode_custom_chip")
-                        )
-                        FilterChip(
-                            selected = scriptMode == "bulk",
-                            onClick = {
-                                scriptMode = "bulk"
-                                customScriptError = false
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
-                            },
-                            label = { Text("Bulk Series (2-7)") },
-                            modifier = Modifier.testTag("create_script_mode_bulk_chip")
-                        )
-                    }
-
-                    if (scriptMode == "bulk") {
-                        val parsedBulkTopics = remember(bulkTopicsText) {
-                            bulkTopicsText.lineSequence()
-                                .map { it.trim().removePrefix("-").removePrefix("•").trim() }
-                                .filter { it.length >= 2 }
-                                .take(7)
-                                .toList()
-                        }
-
-                        OutlinedTextField(
-                            value = bulkSeriesName,
-                            onValueChange = { if (it.length <= 80) bulkSeriesName = it },
-                            label = { Text("Series Name Prefix (optional)") },
-                            placeholder = { Text("e.g., Space Mysteries -> Space Mysteries Pt.1, Pt.2...") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("create_bulk_series_name_input")
-                        )
-
-                        OutlinedTextField(
-                            value = bulkTopicsText,
-                            onValueChange = {
-                                bulkTopicsText = it
-                                if (bulkTopicsError) bulkTopicsError = false
-                            },
-                            label = { Text("2 to 7 Episode Topics (one topic per line)") },
-                            placeholder = {
-                                Text("Why black holes bend time\nHow Europa hides a deep ocean\nWhat happens inside Jupiter's storm")
-                            },
-                            minLines = 4,
-                            maxLines = 8,
-                            isError = bulkTopicsError,
-                            supportingText = {
-                                if (bulkTopicsError) {
-                                    Text("Enter between 2 and 7 episode topics (one per line).")
-                                } else {
-                                    Text(
-                                        text = "${parsedBulkTopics.size}/7 episodes ready • Cloud workers produce & stagger all episodes automatically",
-                                        color = PipelineCyan
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("create_bulk_topics_input")
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    if (uiState.topicSuggestions.size >= 2) {
-                                        bulkTopicsText = uiState.topicSuggestions.take(7).joinToString("\n") { it.topic }
-                                    } else {
-                                        onResearchTopics(
-                                            TopicResearchRequest(
-                                                niche = selectedNiche,
-                                                language = selectedLanguage,
-                                                audienceCountry = defaultCountryForLanguage(selectedLanguage),
-                                                contentStyle = selectedStyle,
-                                                durationSeconds = selectedDuration,
-                                                topicType = selectedTopicType,
-                                                count = 5
-                                            )
-                                        )
-                                    }
-                                },
-                                enabled = !uiState.isResearchingTopics,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("bulk_fill_from_research_button")
-                            ) {
-                                Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    if (uiState.isResearchingTopics) "Researching Series Ideas..."
-                                    else if (uiState.topicSuggestions.size >= 2) "Fill ${uiState.topicSuggestions.size} Researched Topics"
-                                    else "AI Research 5 Series Topics"
-                                )
-                            }
-                        }
-
-                        Text("Staggered Publish Spacing (when Auto-Upload is ON)", style = MaterialTheme.typography.labelLarge)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(0 to "No Stagger", 12 to "Every 12h", 24 to "Every 24h", 48 to "Every 48h").forEach { (hrs, label) ->
-                                FilterChip(
-                                    selected = bulkScheduleIntervalHours == hrs,
-                                    onClick = { bulkScheduleIntervalHours = hrs },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
-                    } else if (scriptMode == "custom") {
-                        OutlinedTextField(
-                            value = topic,
-                            onValueChange = { topic = it },
-                            label = { Text("Video Title / Topic (optional)") },
-                            placeholder = { Text("Auto-generated from your script if left blank") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("create_custom_title_input")
-                        )
-
-                        OutlinedTextField(
-                            value = customScript,
-                            onValueChange = {
-                                customScript = it
-                                if (customScriptError && it.trim().length >= 10) {
-                                    customScriptError = false
-                                }
-                            },
-                            label = { Text("Paste Your Exact Voiceover Script") },
-                            placeholder = {
-                                Text("Paste your Hindi, Hinglish, or English script here. AI will voice every word verbatim and cut 1-2s visuals + synced captions to match each sentence!")
-                            },
-                            minLines = 5,
-                            maxLines = 10,
-                            isError = customScriptError,
-                            supportingText = {
-                                if (customScriptError) {
-                                    Text("Please paste at least 10 characters for your custom script.")
-                                } else {
-                                    Text(
-                                        text = if (customWordCount > 0)
-                                            "$customWordCount words • ~${estimatedCustomSec}s video • Exact 1:1 Voiceover & Visual Match"
-                                        else
-                                            "Exact words you paste become the voiceover, captions, and 1-2s visual shots",
-                                        color = PipelineCyan
-                                    )
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("create_custom_script_input")
-                        )
-                    } else {
-                        OutlinedTextField(
-                            value = topic,
-                            onValueChange = { topic = it },
-                            label = { Text("Video Topic (or leave blank to research)") },
-                            placeholder = { Text("e.g., How ancient Roman concrete still heals itself") },
-                            minLines = 2,
-                            maxLines = 4,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("create_topic_input")
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf("evergreen" to "Evergreen", "trending" to "Trending", "news" to "Verified News").forEach { (id, label) ->
-                                FilterChip(
-                                    selected = selectedTopicType == id,
-                                    onClick = { selectedTopicType = id },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                onResearchTopics(
-                                    TopicResearchRequest(
-                                        niche = selectedNiche,
-                                        language = selectedLanguage,
-                                        audienceCountry = defaultCountryForLanguage(selectedLanguage),
-                                        contentStyle = selectedStyle,
-                                        durationSeconds = selectedDuration,
-                                        topicType = selectedTopicType,
-                                        count = 4
-                                    )
-                                )
-                            },
-                            enabled = !uiState.isResearchingTopics,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("research_topics_button")
-                        ) {
-                            if (uiState.isResearchingTopics) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Researching Verified Topics...")
-                            } else {
-                                Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("AI Research Verified Topics")
-                            }
-                        }
-
-                        if (uiState.topicSuggestions.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Tap a suggestion to select it:",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = PipelineCyan
-                                )
-                                uiState.topicSuggestions.forEach { suggestion ->
-                                    Card(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { topic = suggestion.topic },
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceVariant
-                                        )
-                                    ) {
-                                        Column(modifier = Modifier.padding(12.dp)) {
-                                            Text(
-                                                text = suggestion.topic,
-                                                style = MaterialTheme.typography.titleSmall
-                                            )
-                                            if (suggestion.angle.isNotBlank()) {
-                                                Text(
-                                                    text = suggestion.angle,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            if (suggestion.references.isNotEmpty()) {
-                                                Text(
-                                                    text = "Sources: ${suggestion.references.joinToString { it.source }}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = PipelineCyan
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    )
+                },
+                onFillBulkFromResearch = {
+                    bulkTopicsText = uiState.topicSuggestions.take(7).joinToString("\n") { it.topic }
                 }
-            }
+            )
         }
 
-        // Niche & Language
         item {
-            Card(
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Niche", style = MaterialTheme.typography.titleMedium)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ALL_STUDIO_NICHES.forEach { niche ->
-                            FilterChip(
-                                selected = selectedNiche == niche,
-                                onClick = { selectedNiche = niche },
-                                label = { Text(niche) }
-                            )
-                        }
-                    }
-
-                    Text("Video Script, Voice & Subtitle Language", style = MaterialTheme.typography.titleMedium)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        STUDIO_LANGUAGES.forEach { (code, label) ->
-                            FilterChip(
-                                selected = selectedLanguage == code,
-                                onClick = { selectedLanguage = code },
-                                label = { Text(label) },
-                                modifier = Modifier.testTag("create_lang_$code")
-                            )
-                        }
-                    }
-                }
-            }
+            CreateNicheLanguageCard(
+                selectedNiche = selectedNiche,
+                selectedLanguage = selectedLanguage,
+                onNicheChange = { selectedNiche = it },
+                onLanguageChange = { selectedLanguage = it }
+            )
         }
 
-        // Video Format, Duration, Style & Voice
         item {
-            Card(
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("Video Format & Quality", style = MaterialTheme.typography.titleMedium)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf("9:16" to "9:16 Shorts", "16:9" to "16:9 Wide", "1:1" to "1:1 Square").forEach { (fmt, label) ->
-                            FilterChip(
-                                selected = selectedFormat == fmt,
-                                onClick = { selectedFormat = fmt },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("720p", "1080p").forEach { q ->
-                            FilterChip(
-                                selected = selectedQuality == q,
-                                onClick = { selectedQuality = q },
-                                label = { Text("$q H.264") }
-                            )
-                        }
-                    }
-
-                    Text("Target Video Length", style = MaterialTheme.typography.titleMedium)
-                    if (scriptMode == "custom") {
-                        val customWords = customScript.trim().split(Regex("\\s+")).count { it.isNotBlank() }
-                        val estSec = if (customWords >= 6) (customWords / 2.35).toInt().coerceIn(10, 1800) else selectedDuration
-                        Text(
-                            text = "Auto-matched to your custom script (~${estSec}s spoken duration)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = PipelineCyan
-                        )
-                    } else {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(30 to "30s", 60 to "60s", 180 to "3m", 300 to "5m", 600 to "10m").forEach { (sec, label) ->
-                                FilterChip(
-                                    selected = selectedDuration == sec,
-                                    onClick = { selectedDuration = sec },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
-                    }
-
-                    Text("Content Style", style = MaterialTheme.typography.titleMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        STUDIO_CONTENT_STYLES.forEach { style ->
-                            FilterChip(
-                                selected = selectedStyle == style,
-                                onClick = { selectedStyle = style },
-                                label = { Text(style.replace('_', ' ').replaceFirstChar { it.uppercase() }) }
-                            )
-                        }
-                    }
-                }
-            }
+            CreateFormatDurationCard(
+                scriptMode = scriptMode,
+                customScript = customScript,
+                selectedFormat = selectedFormat,
+                selectedQuality = selectedQuality,
+                selectedDuration = selectedDuration,
+                selectedStyle = selectedStyle,
+                onFormatChange = { selectedFormat = it },
+                onQualityChange = { selectedQuality = it },
+                onDurationChange = { selectedDuration = it },
+                onStyleChange = { selectedStyle = it }
+            )
         }
 
-        // Voice Artist Selector (All 30 Official Male & Female Voices + Live Audio Preview)
         item {
             Card(
                 shape = MaterialTheme.shapes.medium,
@@ -696,7 +321,6 @@ fun CreateVideoScreen(
             }
         }
 
-        // Colorful Viral Subtitle Style Presets (MrBeast, Hormozi, Neon, Gold, Classic)
         item {
             Card(
                 shape = MaterialTheme.shapes.medium,
@@ -715,7 +339,6 @@ fun CreateVideoScreen(
             }
         }
 
-        // Visual Media Sources & Open-Source Links
         item {
             Card(
                 shape = MaterialTheme.shapes.medium,
@@ -732,7 +355,6 @@ fun CreateVideoScreen(
             }
         }
 
-        // Viral Editing, Sound Design, Color Grading & Whisper Word Sync
         item {
             Card(
                 shape = MaterialTheme.shapes.medium,
@@ -760,7 +382,6 @@ fun CreateVideoScreen(
             }
         }
 
-        // Channel Branding Pack, Character Consistency Lock & Pro Audio Mixer
         item {
             Card(
                 shape = MaterialTheme.shapes.medium,
@@ -787,186 +408,30 @@ fun CreateVideoScreen(
             }
         }
 
-        // Production, Target Channel & Scheduled YouTube Upload Options
         item {
-            Card(
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Automatic Production", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = if (autoProduce)
-                                    "Runs full cloud pipeline end-to-end without pausing"
-                                else
-                                    "Pauses after script generation for your manual review & editing",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = autoProduce,
-                            onCheckedChange = { autoProduce = it },
-                            modifier = Modifier.testTag("create_auto_produce_switch")
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-Upload to YouTube", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "Upload directly to the exact channel & publish time you choose below",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = autoUpload,
-                            onCheckedChange = { autoUpload = it },
-                            modifier = Modifier.testTag("create_auto_upload_switch")
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Review Video Before YouTube Push", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = if (reviewBeforeUpload)
-                                    "Recommended — pauses after render so you can watch, download, edit voice/subtitles/links, then approve upload"
-                                else
-                                    "Uploads immediately after rendering without waiting for final preview",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = reviewBeforeUpload,
-                            onCheckedChange = { reviewBeforeUpload = it },
-                            modifier = Modifier.testTag("create_review_before_upload_switch")
-                        )
-                    }
-
-                    if (autoUpload) {
-                        // Target YouTube Channel Selector
-                        Text("Target YouTube Channel", style = MaterialTheme.typography.titleSmall)
-                        if (channels.isEmpty()) {
-                            Text(
-                                text = "No YouTube channel connected yet. Connect a channel in Settings -> YouTube first.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = StudioAmber
-                            )
-                        } else {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                channels.forEach { ch ->
-                                    FilterChip(
-                                        selected = selectedChannelId == ch.id,
-                                        onClick = { selectedChannelId = ch.id },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Rounded.SmartDisplay,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        },
-                                        label = {
-                                            Text(if (ch.isDefault) "${ch.channelName} ★" else ch.channelName)
-                                        },
-                                        modifier = Modifier.testTag("create_channel_${ch.id}")
-                                    )
-                                }
-                            }
-                        }
-
-                        // Publish Timing: Immediate vs Schedule Date & Time
-                        Text("Publish Timing", style = MaterialTheme.typography.titleSmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = !schedulePublishLater,
-                                onClick = { schedulePublishLater = false },
-                                label = { Text("Publish Right Away") },
-                                modifier = Modifier.testTag("create_publish_now_chip")
-                            )
-                            FilterChip(
-                                selected = schedulePublishLater,
-                                onClick = { schedulePublishLater = true },
-                                label = { Text("Schedule Date & Time") },
-                                modifier = Modifier.testTag("create_schedule_later_chip")
-                            )
-                        }
-
-                        if (schedulePublishLater) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = { showDatePicker = true },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("create_pick_date_button")
-                                ) {
-                                    Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(formatLocalDateSummary(scheduledDateMillis), maxLines = 1)
-                                }
-                                OutlinedButton(
-                                    onClick = { showTimePicker = true },
-                                    modifier = Modifier
-                                        .weight(0.85f)
-                                        .height(48.dp)
-                                        .testTag("create_pick_time_button")
-                                ) {
-                                    Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(format24hTo12hDisplay(formatHourMinute24(scheduledHour, scheduledMinute)))
-                                }
-                            }
-                            formatIsoToLocalDisplay(computedPublishAtIso)?.let { localLabel ->
-                                Text(
-                                    text = "YouTube will automatically publish at: $localLabel",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = PipelineCyan
-                                )
-                            }
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("private" to "Private", "unlisted" to "Unlisted", "public" to "Public").forEach { (p, label) ->
-                                    FilterChip(
-                                        selected = privacyStatus == p,
-                                        onClick = { privacyStatus = p },
-                                        label = { Text(label) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            CreatePublishOptionsCard(
+                autoProduce = autoProduce,
+                autoUpload = autoUpload,
+                reviewBeforeUpload = reviewBeforeUpload,
+                channels = channels,
+                selectedChannelId = selectedChannelId,
+                schedulePublishLater = schedulePublishLater,
+                scheduledDateMillis = scheduledDateMillis,
+                scheduledHour = scheduledHour,
+                scheduledMinute = scheduledMinute,
+                computedPublishAtIso = computedPublishAtIso,
+                privacyStatus = privacyStatus,
+                onAutoProduceChange = { autoProduce = it },
+                onAutoUploadChange = { autoUpload = it },
+                onReviewBeforeUploadChange = { reviewBeforeUpload = it },
+                onSelectChannel = { selectedChannelId = it },
+                onScheduleLaterChange = { schedulePublishLater = it },
+                onPickDate = { showDatePicker = true },
+                onPickTime = { showTimePicker = true },
+                onPrivacyChange = { privacyStatus = it }
+            )
         }
 
-        // Generate CTA
         item {
             val bulkTopicsCount = remember(bulkTopicsText) {
                 bulkTopicsText.lineSequence()

@@ -588,7 +588,15 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
       hookStyle: z.enum(['viral_retention', 'story_arc', 'standard']).default('viral_retention'),
       hookBannerEnabled: z.boolean().default(true),
       characterBible: z.string().max(400).nullable().optional(),
+      watermarkEnabled: z.boolean().default(true),
       watermarkText: z.string().max(48).nullable().optional(),
+      watermarkPosition: z
+        .enum(['top_left', 'top_right', 'bottom_left', 'bottom_right'])
+        .default('top_right'),
+      watermarkOpacity: z.number().min(0.35).max(1.0).default(0.92),
+      watermarkSize: z.enum(['small', 'medium', 'large']).default('medium'),
+      outroBrandingEnabled: z.boolean().default(true),
+      outroBrandingText: z.string().max(64).nullable().optional(),
       subscribeCtaEnabled: z.boolean().default(false),
       narrationVolume: z.number().min(0.4).max(1.8).default(1.05),
       musicVolume: z.number().min(0.0).max(0.6).default(0.16),
@@ -691,7 +699,13 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
           script_mode: isCustomScript ? 'custom' : 'ai',
           custom_script: isCustomScript ? trimmedCustomScript : null,
           character_bible: body.characterBible?.trim() || null,
-          watermark_text: body.watermarkText?.trim() || null,
+          watermark_enabled: body.watermarkEnabled,
+          watermark_text: body.watermarkText?.trim() || 'Yashora Reel Generator',
+          watermark_position: body.watermarkPosition,
+          watermark_opacity: body.watermarkOpacity,
+          watermark_size: body.watermarkSize,
+          outro_branding_enabled: body.outroBrandingEnabled,
+          outro_branding_text: body.outroBrandingText?.trim() || 'Made by Yashora Reel Generator',
           subscribe_cta_enabled: body.subscribeCtaEnabled,
         },
         status: 'queued',
@@ -889,7 +903,15 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
         hookStyle: z.enum(['viral_retention', 'story_arc', 'standard']).default('viral_retention'),
         hookBannerEnabled: z.boolean().default(true),
         characterBible: z.string().max(400).nullable().optional(),
+        watermarkEnabled: z.boolean().default(true),
         watermarkText: z.string().max(48).nullable().optional(),
+        watermarkPosition: z
+          .enum(['top_left', 'top_right', 'bottom_left', 'bottom_right'])
+          .default('top_right'),
+        watermarkOpacity: z.number().min(0.35).max(1.0).default(0.92),
+        watermarkSize: z.enum(['small', 'medium', 'large']).default('medium'),
+        outroBrandingEnabled: z.boolean().default(true),
+        outroBrandingText: z.string().max(64).nullable().optional(),
         subscribeCtaEnabled: z.boolean().default(false),
         narrationVolume: z.number().min(0.4).max(1.8).default(1.05),
         musicVolume: z.number().min(0.0).max(0.6).default(0.16),
@@ -971,7 +993,13 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
             script_mode: 'ai',
             custom_script: null,
             character_bible: body.characterBible?.trim() || null,
-            watermark_text: body.watermarkText?.trim() || null,
+            watermark_enabled: body.watermarkEnabled,
+            watermark_text: body.watermarkText?.trim() || 'Yashora Reel Generator',
+            watermark_position: body.watermarkPosition,
+            watermark_opacity: body.watermarkOpacity,
+            watermark_size: body.watermarkSize,
+            outro_branding_enabled: body.outroBrandingEnabled,
+            outro_branding_text: body.outroBrandingText?.trim() || 'Made by Yashora Reel Generator',
             subscribe_cta_enabled: body.subscribeCtaEnabled,
           },
           status: 'queued',
@@ -1200,7 +1228,15 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
         whisperSync: z.boolean().optional(),
         hookBannerEnabled: z.boolean().optional(),
         characterBible: z.string().max(400).nullable().optional(),
+        watermarkEnabled: z.boolean().optional(),
         watermarkText: z.string().max(48).nullable().optional(),
+        watermarkPosition: z
+          .enum(['top_left', 'top_right', 'bottom_left', 'bottom_right'])
+          .optional(),
+        watermarkOpacity: z.number().min(0.35).max(1.0).optional(),
+        watermarkSize: z.enum(['small', 'medium', 'large']).optional(),
+        outroBrandingEnabled: z.boolean().optional(),
+        outroBrandingText: z.string().max(64).nullable().optional(),
         subscribeCtaEnabled: z.boolean().optional(),
         narrationVolume: z.number().min(0.4).max(1.8).optional(),
         musicVolume: z.number().min(0.0).max(0.6).optional(),
@@ -1286,7 +1322,13 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
       body.whisperSync !== undefined ||
       body.hookBannerEnabled !== undefined ||
       body.characterBible !== undefined ||
+      body.watermarkEnabled !== undefined ||
       body.watermarkText !== undefined ||
+      body.watermarkPosition !== undefined ||
+      body.watermarkOpacity !== undefined ||
+      body.watermarkSize !== undefined ||
+      body.outroBrandingEnabled !== undefined ||
+      body.outroBrandingText !== undefined ||
       body.subscribeCtaEnabled !== undefined
     ) {
       const safeUrls =
@@ -1310,10 +1352,24 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
           body.characterBible !== undefined
             ? body.characterBible?.trim() || null
             : existingUpload.character_bible ?? null,
+        watermark_enabled:
+          body.watermarkEnabled ?? existingUpload.watermark_enabled ?? true,
         watermark_text:
           body.watermarkText !== undefined
-            ? body.watermarkText?.trim() || null
-            : existingUpload.watermark_text ?? null,
+            ? body.watermarkText?.trim() || 'Yashora Reel Generator'
+            : existingUpload.watermark_text ?? 'Yashora Reel Generator',
+        watermark_position:
+          body.watermarkPosition ?? existingUpload.watermark_position ?? 'top_right',
+        watermark_opacity:
+          body.watermarkOpacity ?? existingUpload.watermark_opacity ?? 0.92,
+        watermark_size:
+          body.watermarkSize ?? existingUpload.watermark_size ?? 'medium',
+        outro_branding_enabled:
+          body.outroBrandingEnabled ?? existingUpload.outro_branding_enabled ?? true,
+        outro_branding_text:
+          body.outroBrandingText !== undefined
+            ? body.outroBrandingText?.trim() || 'Made by Yashora Reel Generator'
+            : existingUpload.outro_branding_text ?? 'Made by Yashora Reel Generator',
         subscribe_cta_enabled:
           body.subscribeCtaEnabled ?? existingUpload.subscribe_cta_enabled ?? false,
       };

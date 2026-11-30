@@ -300,7 +300,13 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       script_mode?: 'ai' | 'custom';
       custom_script?: string | null;
       character_bible?: string | null;
+      watermark_enabled?: boolean;
       watermark_text?: string | null;
+      watermark_position?: 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
+      watermark_opacity?: number;
+      watermark_size?: 'small' | 'medium' | 'large';
+      outro_branding_enabled?: boolean;
+      outro_branding_text?: string | null;
       subscribe_cta_enabled?: boolean;
     };
 
@@ -320,10 +326,20 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       typeof uploadCfgTop.character_bible === 'string' && uploadCfgTop.character_bible.trim()
         ? uploadCfgTop.character_bible.trim()
         : null;
+    const watermarkEnabled = uploadCfgTop.watermark_enabled !== false;
     const watermarkText =
       typeof uploadCfgTop.watermark_text === 'string' && uploadCfgTop.watermark_text.trim()
         ? uploadCfgTop.watermark_text.trim()
-        : null;
+        : 'Yashora Reel Generator';
+    const watermarkPosition = uploadCfgTop.watermark_position || 'top_right';
+    const watermarkOpacity =
+      typeof uploadCfgTop.watermark_opacity === 'number' ? uploadCfgTop.watermark_opacity : 0.92;
+    const watermarkSize = uploadCfgTop.watermark_size || 'medium';
+    const outroBrandingEnabled = uploadCfgTop.outro_branding_enabled !== false;
+    const outroBrandingText =
+      typeof uploadCfgTop.outro_branding_text === 'string' && uploadCfgTop.outro_branding_text.trim()
+        ? uploadCfgTop.outro_branding_text.trim()
+        : 'Made by Yashora Reel Generator';
     const subscribeCtaEnabled = Boolean(uploadCfgTop.subscribe_cta_enabled);
 
     // =========================================================================
@@ -1148,7 +1164,13 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       sfxEnabled,
       hookBoomPath: sfxAssets.hookBoomPath,
       whooshPath: sfxAssets.whooshPath,
+      watermarkEnabled,
       watermarkText,
+      watermarkPosition,
+      watermarkOpacity,
+      watermarkSize,
+      outroBrandingEnabled,
+      outroBrandingText,
       subscribeCtaEnabled,
     });
 

@@ -1420,7 +1420,9 @@ test('Character bible anchoring, Watermark/Subscribe CTA ASS overlays, and 3-sty
   assert.ok(anchoredQuery.includes('Pixar-style curious 8-year-old boy'), 'Character bible must anchor AI visual query');
 
   const ass = buildSynchronizedAss(
-    [{ sceneNumber: 1, localMediaPath: 'a.mp4', mediaType: 'video', durationSec: 8, subtitleText: 'Hello world from AutoTube' }],
+    [{ sceneNumber: 1, localMediaPath: 'a.mp4', mediaType: 'video', durationSec: 8, subtitleText: 'Hello world from AutoTube', transition: 'cut' }],
+    720,
+    1280,
     {
       enabled: false,
       burnIn: true,
@@ -1430,16 +1432,23 @@ test('Character bible anchoring, Watermark/Subscribe CTA ASS overlays, and 3-sty
       outlineColor: '#000000',
       position: 'bottom_safe',
     },
-    '9:16',
-    '1080p',
     {
+      watermarkEnabled: true,
       watermarkText: '@AutoTubePro',
+      watermarkPosition: 'top_left',
+      outroBrandingEnabled: true,
+      outroBrandingText: 'Made by Yashora Reel Generator',
       subscribeCtaEnabled: true,
     }
   );
+  assert.ok(ass.includes('Style: WatermarkBg'), 'ASS must declare WatermarkBg style');
   assert.ok(ass.includes('Style: Watermark'), 'ASS must declare Watermark style');
+  assert.ok(ass.includes('Style: OutroBg'), 'ASS must declare OutroBg style');
+  assert.ok(ass.includes('Style: OutroTitle'), 'ASS must declare OutroTitle style');
   assert.ok(ass.includes('Style: SubscribeCta'), 'ASS must declare SubscribeCta style');
   assert.ok(ass.includes('@AutoTubePro'), 'ASS must include user watermark handle');
+  assert.ok(ass.includes('MADE BY'), 'ASS must include outro kicker');
+  assert.ok(ass.includes('Yashora Reel Generator'), 'ASS must include Yashora Reel Generator outro title');
   assert.ok(ass.includes('LIKE & SUBSCRIBE'), 'ASS must emit Subscribe CTA end-card');
 
   const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'autotube-thumb-studio-'));
@@ -1469,6 +1478,48 @@ test('Character bible anchoring, Watermark/Subscribe CTA ASS overlays, and 3-sty
     await fs.rm(workDir, { recursive: true, force: true });
   }
 });
+
+test('Yashora Reel Generator PNG logo generator and 4-corner watermark + ending outro layout work cleanly', async () => {
+  const { generateYashoraLogoPngBuffer, computeBrandWatermarkLayout } = await import(
+    '../src/services/brandWatermarkGenerator.js'
+  );
+  const png = generateYashoraLogoPngBuffer(96, 0.92);
+  assert.ok(png.length > 1500, 'Generated Yashora logo PNG should be non-trivial');
+  assert.deepEqual(
+    [png[0], png[1], png[2], png[3], png[4], png[5], png[6], png[7]],
+    [137, 80, 78, 71, 13, 10, 26, 10],
+    'PNG signature must be valid'
+  );
+  assert.equal(png.readUInt32BE(16), 96, 'PNG width must match requested size');
+  assert.equal(png.readUInt32BE(20), 96, 'PNG height must match requested size');
+
+  const topLeft = computeBrandWatermarkLayout(720, 1280, 12, {
+    watermarkEnabled: true,
+    watermarkText: 'Yashora Reel Generator',
+    watermarkPosition: 'top_left',
+    watermarkOpacity: 0.9,
+    watermarkSize: 'medium',
+    outroBrandingEnabled: true,
+    outroBrandingText: 'Made by Yashora Reel Generator',
+  });
+  const bottomRight = computeBrandWatermarkLayout(720, 1280, 12, {
+    watermarkEnabled: true,
+    watermarkText: 'Yashora Reel Generator',
+    watermarkPosition: 'bottom_right',
+    watermarkOpacity: 0.9,
+    watermarkSize: 'large',
+    outroBrandingEnabled: true,
+  });
+
+  assert.ok(topLeft.cornerLayout && bottomRight.cornerLayout);
+  assert.ok(topLeft.cornerLayout.pillX < bottomRight.cornerLayout.pillX);
+  assert.ok(topLeft.cornerLayout.pillY < bottomRight.cornerLayout.pillY);
+  assert.ok(bottomRight.cornerLayout.logoSize > topLeft.cornerLayout.logoSize);
+  assert.ok(topLeft.outroLayout);
+  assert.equal(topLeft.outroLayout.kickerText, 'MADE BY');
+  assert.equal(topLeft.outroLayout.mainText, 'Yashora Reel Generator');
+});
+
 
 
 

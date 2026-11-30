@@ -11,6 +11,13 @@ import {
   type SceneTimingHint,
   type WordTimestamp,
 } from './whisperAlignService.js';
+import {
+  buildAssRoundedRectDrawing,
+  computeBrandWatermarkLayout,
+  writeBrandWatermarkAssets,
+  type WatermarkPosition,
+  type WatermarkSize,
+} from './brandWatermarkGenerator.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -155,7 +162,13 @@ export interface RenderVideoRequest {
   sfxEnabled?: boolean;
   hookBoomPath?: string | null;
   whooshPath?: string | null;
+  watermarkEnabled?: boolean;
   watermarkText?: string | null;
+  watermarkPosition?: WatermarkPosition;
+  watermarkOpacity?: number;
+  watermarkSize?: WatermarkSize;
+  outroBrandingEnabled?: boolean;
+  outroBrandingText?: string | null;
   subscribeCtaEnabled?: boolean;
 }
 
@@ -653,7 +666,13 @@ export function buildSynchronizedAss(
     speechIntervals?: AudioSpeechInterval[];
     geminiSceneTimings?: SceneTimingHint[];
     hookBannerText?: string | null;
+    watermarkEnabled?: boolean;
     watermarkText?: string | null;
+    watermarkPosition?: WatermarkPosition;
+    watermarkOpacity?: number;
+    watermarkSize?: WatermarkSize;
+    outroBrandingEnabled?: boolean;
+    outroBrandingText?: string | null;
     subscribeCtaEnabled?: boolean;
   }
 ): string {
@@ -699,11 +718,40 @@ export function buildSynchronizedAss(
 
   const hookFontSize = Math.max(22, Math.round(fontSize * 0.62));
   const hookMarginV = isVertical ? Math.round(height * 0.08) : Math.round(height * 0.06);
-  const watermarkFontSize = Math.max(18, Math.round(fontSize * 0.44));
-  const watermarkMarginH = Math.round(width * 0.045);
-  const watermarkMarginV = Math.round(height * 0.035);
   const ctaFontSize = Math.max(24, Math.round(fontSize * 0.58));
   const ctaMarginV = isVertical ? Math.round(height * 0.075) : Math.round(height * 0.055);
+
+  const totalDur =
+    options?.totalDurationSec ??
+    clips.reduce((acc, c) => acc + Math.max(0.5, c.durationSec), 0);
+
+  const brandLayout = computeBrandWatermarkLayout(width, height, totalDur, {
+    watermarkEnabled: options?.watermarkEnabled,
+    watermarkText: options?.watermarkText,
+    watermarkPosition: options?.watermarkPosition,
+    watermarkOpacity: options?.watermarkOpacity,
+    watermarkSize: options?.watermarkSize,
+    outroBrandingEnabled: options?.outroBrandingEnabled,
+    outroBrandingText: options?.outroBrandingText,
+  });
+
+  const wmOpacity = brandLayout.config.watermarkOpacity;
+  const wmTextAlpha = Math.round((1 - wmOpacity) * 255)
+    .toString(16)
+    .padStart(2, '0')
+    .toUpperCase();
+  const wmBgAlpha = Math.round((1 - wmOpacity * 0.8) * 255)
+    .toString(16)
+    .padStart(2, '0')
+    .toUpperCase();
+  const wmBorderAlpha = Math.round((1 - wmOpacity * 0.52) * 255)
+    .toString(16)
+    .padStart(2, '0')
+    .toUpperCase();
+
+  const wmFontSize = brandLayout.cornerLayout?.fontSize ?? Math.max(18, Math.round(fontSize * 0.44));
+  const outroKickerSize = brandLayout.outroLayout?.kickerFontSize ?? 18;
+  const outroTitleSize = brandLayout.outroLayout?.titleFontSize ?? 30;
 
   const header = [
     '[Script Info]',
@@ -717,7 +765,11 @@ export function buildSynchronizedAss(
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
     `Style: Default,Noto Sans,${fontSize},${primaryAss},${highlightAssList[0]},${outlineAss},${resolved.backAss},-1,0,0,0,100,100,0,0,${resolved.borderStyle},${outlinePx},${shadowPx},${alignment},${marginH},${marginH},${marginV},1`,
     `Style: HookBanner,Noto Sans,${hookFontSize},&H0000E6FF,&H00FFFFFF,&H00000000,&HB0090D16,-1,0,0,0,100,100,0,0,3,${Math.max(2, Math.round(hookFontSize * 0.14))},0,8,${marginH},${marginH},${hookMarginV},1`,
-    `Style: Watermark,Noto Sans,${watermarkFontSize},&H55FFFFFF,&H55FFFFFF,&H70000000,&H80000000,-1,0,0,0,100,100,1,0,1,2,1,9,${watermarkMarginH},${watermarkMarginH},${watermarkMarginV},1`,
+    `Style: WatermarkBg,Noto Sans,10,&H${wmBgAlpha}140D0B,&H${wmBgAlpha}140D0B,&H${wmBorderAlpha}FFF000,&HFF000000,0,0,0,0,100,100,0,0,1,1.5,0,7,0,0,0,1`,
+    `Style: Watermark,Noto Sans,${wmFontSize},&H${wmTextAlpha}FFFFFF,&H${wmTextAlpha}F8BD38,&H85000000,&H90000000,-1,0,0,0,100,100,0.4,0,1,1.5,1,4,0,0,0,1`,
+    `Style: OutroBg,Noto Sans,10,&H200D0807,&H200D0807,&H45FFF000,&H90000000,0,0,0,0,100,100,0,0,1,2,2,7,0,0,0,1`,
+    `Style: OutroKicker,Noto Sans,${outroKickerSize},&H00F8BD38,&H00FFFFFF,&H90000000,&H90000000,-1,0,0,0,100,100,3,0,1,1.5,0,8,0,0,0,1`,
+    `Style: OutroTitle,Noto Sans,${outroTitleSize},&H00FFFFFF,&H00FFF000,&H75000000,&H90000000,-1,0,0,0,100,100,0.8,0,1,2,1,8,0,0,0,1`,
     `Style: SubscribeCta,Noto Sans,${ctaFontSize},&H00FFFFFF,&H0000E6FF,&H001818CC,&HCC1818E6,-1,0,0,0,100,100,1,0,3,${Math.max(3, Math.round(ctaFontSize * 0.18))},0,8,${marginH},${marginH},${ctaMarginV},1`,
     '',
     '[Events]',
@@ -726,10 +778,6 @@ export function buildSynchronizedAss(
 
   const maxWords = isVertical ? resolved.maxWordsVertical : resolved.maxWordsHorizontal;
   const dialogueLines: string[] = [];
-
-  const totalDur =
-    options?.totalDurationSec ??
-    clips.reduce((acc, c) => acc + Math.max(0.5, c.durationSec), 0);
 
   const cleanBanner = sanitizeSpokenNarration(options?.hookBannerText || '')
     .replace(/[{}\\]/g, '')
@@ -741,20 +789,37 @@ export function buildSynchronizedAss(
     );
   }
 
-  const cleanWatermark = (options?.watermarkText || '')
-    .replace(/[{}\\\r\n]/g, ' ')
-    .trim()
-    .slice(0, 36);
-  if (cleanWatermark) {
+  if (brandLayout.cornerLayout) {
+    const c = brandLayout.cornerLayout;
+    const pillDrawing = buildAssRoundedRectDrawing(c.pillX, c.pillY, c.pillW, c.pillH, c.pillRadius);
     dialogueLines.push(
-      `Dialogue: 2,0:00:00.00,${formatAssTime(totalDur)},Watermark,,0,0,0,,{\\fad(250,250)}${cleanWatermark}`
+      `Dialogue: 2,0:00:00.00,${formatAssTime(totalDur)},WatermarkBg,,0,0,0,,{\\an7\\pos(0,0)\\fad(220,220)\\p1}${pillDrawing}{\\p0}`
+    );
+    dialogueLines.push(
+      `Dialogue: 3,0:00:00.00,${formatAssTime(totalDur)},Watermark,,0,0,0,,{\\an4\\pos(${c.textX},${c.textY})\\fad(220,220)}${brandLayout.config.watermarkText}`
+    );
+  }
+
+  if (brandLayout.outroLayout) {
+    const o = brandLayout.outroLayout;
+    const cardDrawing = buildAssRoundedRectDrawing(o.cardX, o.cardY, o.cardW, o.cardH, o.cardRadius);
+    const startStr = formatAssTime(o.outroStartSec);
+    const endStr = formatAssTime(o.outroEndSec);
+    dialogueLines.push(
+      `Dialogue: 4,${startStr},${endStr},OutroBg,,0,0,0,,{\\an7\\pos(0,0)\\fad(320,200)\\p1}${cardDrawing}{\\p0}`
+    );
+    dialogueLines.push(
+      `Dialogue: 5,${startStr},${endStr},OutroKicker,,0,0,0,,{\\an8\\pos(${o.kickerX},${o.kickerY})\\fad(320,200)}${o.kickerText}`
+    );
+    dialogueLines.push(
+      `Dialogue: 6,${startStr},${endStr},OutroTitle,,0,0,0,,{\\an8\\pos(${o.titleX},${o.titleY})\\fad(320,200)}${o.mainText}`
     );
   }
 
   if (options?.subscribeCtaEnabled && totalDur >= 4.0) {
     const ctaStart = Math.max(3.2, totalDur - 3.6);
     dialogueLines.push(
-      `Dialogue: 3,${formatAssTime(ctaStart)},${formatAssTime(totalDur)},SubscribeCta,,0,0,0,,{\\fad(180,250)\\t(0,220,\\fscx108\\fscy108)\\t(220,440,\\fscx100\\fscy100)}LIKE & SUBSCRIBE`
+      `Dialogue: 7,${formatAssTime(ctaStart)},${formatAssTime(totalDur)},SubscribeCta,,0,0,0,,{\\fad(180,250)\\t(0,220,\\fscx108\\fscy108)\\t(220,440,\\fscx100\\fscy100)}LIKE & SUBSCRIBE`
     );
   }
 
@@ -952,13 +1017,19 @@ export async function renderVideoWithFfmpeg(
     speechIntervals: req.speechIntervals,
     geminiSceneTimings: req.geminiSceneTimings,
     hookBannerText: req.hookBannerText,
+    watermarkEnabled: req.watermarkEnabled,
     watermarkText: req.watermarkText,
+    watermarkPosition: req.watermarkPosition,
+    watermarkOpacity: req.watermarkOpacity,
+    watermarkSize: req.watermarkSize,
+    outroBrandingEnabled: req.outroBrandingEnabled,
+    outroBrandingText: req.outroBrandingText,
     subscribeCtaEnabled: req.subscribeCtaEnabled,
   };
   const unified = buildUnifiedAlignedTimeline(req.clips, targetTotal, alignOpts);
   const scaledClips = unified.clips;
 
-  // 1. Write synchronized SRT (for export) and resolution-accurate ASS (globally locked to real audio timestamps)
+  // 1. Write synchronized SRT, resolution-accurate ASS, and Yashora logo PNG overlays
   const srtPath = resolveConfinedPath(req.workDir, 'subtitles.srt');
   const assPath = resolveConfinedPath(req.workDir, 'subtitles.ass');
   const srtContent = buildSynchronizedSrt(scaledClips, alignOpts);
@@ -969,18 +1040,87 @@ export async function renderVideoWithFfmpeg(
     req.subtitleStyle,
     alignOpts
   );
-  await Promise.all([
+  const [, , brandAssets] = await Promise.all([
     fs.writeFile(srtPath, srtContent, 'utf8'),
     fs.writeFile(assPath, assContent, 'utf8'),
+    writeBrandWatermarkAssets(req.workDir, width, height, targetTotal, {
+      watermarkEnabled: req.watermarkEnabled,
+      watermarkText: req.watermarkText,
+      watermarkPosition: req.watermarkPosition,
+      watermarkOpacity: req.watermarkOpacity,
+      watermarkSize: req.watermarkSize,
+      outroBrandingEnabled: req.outroBrandingEnabled,
+      outroBrandingText: req.outroBrandingText,
+    }),
   ]);
 
-  const hasBrandOverlay = Boolean((req.watermarkText || '').trim()) || Boolean(req.subscribeCtaEnabled);
+  const hasBrandOverlay =
+    Boolean(brandAssets.cornerLayout) ||
+    Boolean(brandAssets.outroLayout) ||
+    Boolean(req.subscribeCtaEnabled);
   const burnSubtitles =
     hasBrandOverlay ||
     (req.subtitleStyle.enabled &&
       req.subtitleStyle.burnIn &&
       (srtContent.trim().length > 0 || Boolean(req.hookBannerText)));
   const escapedAss = assPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+
+  // Helper to attach crisp Yashora corner & ending outro PNG logos in the same single-pass filter graph
+  const buildLogoOverlayArgs = (
+    baseFilters: string[],
+    segStartSec: number,
+    segDurSec: number
+  ): { extraInputs: string[]; filterArgs: string[] } => {
+    const segEndSec = segStartSec + segDurSec;
+    const useCorner = Boolean(brandAssets.cornerLogoPath && brandAssets.cornerLayout);
+    const useOutro = Boolean(
+      brandAssets.outroLogoPath &&
+        brandAssets.outroLayout &&
+        segEndSec > brandAssets.outroLayout.outroStartSec &&
+        segStartSec < brandAssets.outroLayout.outroEndSec
+    );
+
+    if (!useCorner && !useOutro) {
+      return {
+        extraInputs: [],
+        filterArgs: ['-vf', [...baseFilters, 'format=yuv420p'].join(',')],
+      };
+    }
+
+    const extraInputs: string[] = [];
+    const graphParts: string[] = [`[0:v]${baseFilters.join(',')}[vbase]`];
+    let currentPad = '[vbase]';
+    let nextInputIdx = 1;
+
+    if (useCorner && brandAssets.cornerLogoPath && brandAssets.cornerLayout) {
+      extraInputs.push('-i', brandAssets.cornerLogoPath);
+      const c = brandAssets.cornerLayout;
+      const nextPad = '[vcorner]';
+      graphParts.push(
+        `${currentPad}[${nextInputIdx}:v]overlay=x=${c.logoX}:y=${c.logoY}:format=auto${nextPad}`
+      );
+      currentPad = nextPad;
+      nextInputIdx += 1;
+    }
+
+    if (useOutro && brandAssets.outroLogoPath && brandAssets.outroLayout) {
+      extraInputs.push('-i', brandAssets.outroLogoPath);
+      const o = brandAssets.outroLayout;
+      const localStart = Math.max(0, o.outroStartSec - segStartSec).toFixed(3);
+      const localEnd = Math.min(segDurSec, o.outroEndSec - segStartSec).toFixed(3);
+      const nextPad = '[voutro]';
+      graphParts.push(
+        `${currentPad}[${nextInputIdx}:v]overlay=x=${o.logoX}:y=${o.logoY}:format=auto:enable='between(t,${localStart},${localEnd})'${nextPad}`
+      );
+      currentPad = nextPad;
+    }
+
+    graphParts.push(`${currentPad}format=yuv420p[vout]`);
+    return {
+      extraInputs,
+      filterArgs: ['-filter_complex', graphParts.join(';'), '-map', '[vout]'],
+    };
+  };
 
   // 2. Normalize every scene clip with cumulative frame-exact boundaries + single-pass ASS subtitle burn-in
   const normalizedPaths: string[] = [];
@@ -1093,7 +1233,7 @@ export async function renderVideoWithFfmpeg(
           'setpts=PTS-STARTPTS'
         );
       }
-      filters.push('format=yuv420p');
+      const imgOverlay = buildLogoOverlayArgs(filters, clipStartSec, exactClipDurationSec);
 
       await runFfmpeg(
         [
@@ -1103,10 +1243,10 @@ export async function renderVideoWithFfmpeg(
           '1',
           '-i',
           clip.localMediaPath,
+          ...imgOverlay.extraInputs,
           '-frames:v',
           String(clipFrames),
-          '-vf',
-          filters.join(','),
+          ...imgOverlay.filterArgs,
           '-c:v',
           'libx264',
           '-preset',
@@ -1196,7 +1336,7 @@ export async function renderVideoWithFfmpeg(
           'setpts=PTS-STARTPTS'
         );
       }
-      filters.push('format=yuv420p');
+      const vidOverlay = buildLogoOverlayArgs(filters, clipStartSec, exactClipDurationSec);
 
       await runFfmpeg(
         [
@@ -1206,10 +1346,10 @@ export async function renderVideoWithFfmpeg(
           '-1',
           '-i',
           clip.localMediaPath,
+          ...vidOverlay.extraInputs,
           '-frames:v',
           String(clipFrames),
-          '-vf',
-          filters.join(','),
+          ...vidOverlay.filterArgs,
           '-c:v',
           'libx264',
           '-preset',

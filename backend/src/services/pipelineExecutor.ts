@@ -651,6 +651,19 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         format: project.format,
         editingPace,
         characterBible,
+        onChunkProgress: async (chunkIdx, totalChunks) => {
+          if (totalChunks > 1) {
+            const pct = Math.min(35, 28 + Math.round(((chunkIdx - 1) / totalChunks) * 7));
+            await updateJobStage(
+              job.id,
+              project.id,
+              'generating_scenes',
+              pct,
+              `Matching script scenes to visuals (part ${chunkIdx} of ${totalChunks})`,
+              completedStages
+            );
+          }
+        },
       });
 
       await supabase.from('scenes').delete().eq('project_id', project.id).eq('user_id', job.user_id);
@@ -894,67 +907,77 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
     // =========================================================================
     // STAGE 5: Deduplicated Download & Verification
     // =========================================================================
-    for (let i = 0; i < pendingDownloads.length; i++) {
-      const { scene, candidate } = pendingDownloads[i];
-      const dlProgress = 42 + Math.round(((i + 1) / Math.max(1, pendingDownloads.length)) * 14);
+    const downloadBatchSize = 4;
+    let completedDownloads = 0;
+    for (let b = 0; b < pendingDownloads.length; b += downloadBatchSize) {
+      const batch = pendingDownloads.slice(b, b + downloadBatchSize);
+      const dlProgress =
+        42 + Math.round(((completedDownloads + 1) / Math.max(1, pendingDownloads.length)) * 14);
       await updateJobStage(
         job.id,
         project.id,
         'downloading_media',
         dlProgress,
-        `Downloading & verifying clip ${i + 1} of ${pendingDownloads.length} (${candidate.provider})`,
+        `Downloading & verifying clips ${b + 1}-${Math.min(pendingDownloads.length, b + batch.length)} of ${pendingDownloads.length}`,
         completedStages
       );
 
-      const downloaded = await downloadAndPersistMedia({
-        userId: job.user_id,
-        projectId: project.id,
-        sceneId: scene.id,
-        candidate,
-        workDir,
-      });
+      const batchResults = await Promise.all(
+        batch.map(async ({ scene, candidate }) => {
+          const downloaded = await downloadAndPersistMedia({
+            userId: job.user_id,
+            projectId: project.id,
+            sceneId: scene.id,
+            candidate,
+            workDir,
+          });
 
-      await supabase.from('media_assets').insert({
-        user_id: job.user_id,
-        project_id: project.id,
-        scene_id: scene.id,
-        provider: candidate.provider,
-        external_id: candidate.externalId,
-        original_url: candidate.originalUrl,
-        download_url: candidate.downloadUrl,
-        storage_path: downloaded.storagePath || null,
-        sha256_hash: downloaded.sha256,
-        file_size_bytes: downloaded.sizeBytes,
-        license_metadata: {
-          ...(candidate.licenseMetadata || {}),
-          ...(candidate.previewImageUrl ? { preview_image_url: candidate.previewImageUrl } : {}),
-        },
-        author_name: candidate.authorName,
-        media_type: candidate.mediaType,
-        duration: candidate.durationSec,
-        resolution: `${candidate.width}x${candidate.height}`,
-        width: candidate.width,
-        height: candidate.height,
-        relevance_score: candidate.relevanceScore,
-        is_fallback: candidate.isFallback,
-      });
+          await supabase.from('media_assets').insert({
+            user_id: job.user_id,
+            project_id: project.id,
+            scene_id: scene.id,
+            provider: candidate.provider,
+            external_id: candidate.externalId,
+            original_url: candidate.originalUrl,
+            download_url: candidate.downloadUrl,
+            storage_path: downloaded.storagePath || null,
+            sha256_hash: downloaded.sha256,
+            file_size_bytes: downloaded.sizeBytes,
+            license_metadata: {
+              ...(candidate.licenseMetadata || {}),
+              ...(candidate.previewImageUrl ? { preview_image_url: candidate.previewImageUrl } : {}),
+            },
+            author_name: candidate.authorName,
+            media_type: candidate.mediaType,
+            duration: candidate.durationSec,
+            resolution: `${candidate.width}x${candidate.height}`,
+            width: candidate.width,
+            height: candidate.height,
+            relevance_score: candidate.relevanceScore,
+            is_fallback: candidate.isFallback,
+          });
 
-      await supabase
-        .from('scenes')
-        .update({
-          status: candidate.isFallback ? 'fallback_image' : 'downloaded',
-          fallback_used: candidate.isFallback,
+          await supabase
+            .from('scenes')
+            .update({
+              status: candidate.isFallback ? 'fallback_image' : 'downloaded',
+              fallback_used: candidate.isFallback,
+            })
+            .eq('id', scene.id);
+
+          return {
+            sceneNumber: scene.scene_number,
+            localMediaPath: downloaded.localFilePath,
+            mediaType: candidate.mediaType,
+            durationSec: Number(scene.duration || 5),
+            subtitleText: scene.subtitle_text || scene.narration,
+            transition: scene.transition || 'fade',
+          } satisfies TimelineSceneClip;
         })
-        .eq('id', scene.id);
+      );
 
-      timelineClips.push({
-        sceneNumber: scene.scene_number,
-        localMediaPath: downloaded.localFilePath,
-        mediaType: candidate.mediaType,
-        durationSec: Number(scene.duration || 5),
-        subtitleText: scene.subtitle_text || scene.narration,
-        transition: scene.transition || 'fade',
-      });
+      timelineClips.push(...batchResults);
+      completedDownloads += batch.length;
     }
 
     timelineClips.sort((a, b) => a.sceneNumber - b.sceneNumber);

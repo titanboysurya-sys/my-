@@ -553,7 +553,7 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
       title: z.string().min(1).max(120).optional(),
       topic: z.string().max(300).default(''),
       scriptMode: z.enum(['ai', 'custom']).default('ai'),
-      customScript: z.string().max(25000).optional(),
+      customScript: z.string().max(40000).optional(),
       niche: z.string().min(2).max(60).default('Facts'),
       language: z.string().min(2).max(16).default('en'),
       audienceCountry: z.string().min(2).max(16).default('US'),

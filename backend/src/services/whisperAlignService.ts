@@ -64,7 +64,7 @@ export async function trimAudioDeadAir(params: {
         '1',
         outPath,
       ],
-      { timeout: 30_000, maxBuffer: 2 * 1024 * 1024 }
+      { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }
     );
 
     const newDuration = await probeAudioDurationSeconds(outPath);
@@ -160,7 +160,7 @@ export async function detectAudioSpeechIntervals(
         'null',
         '-',
       ],
-      { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 }
+      { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }
     );
     return parseSilenceDetectIntervals(stderr || '', totalDurationSec);
   } catch {
@@ -181,13 +181,45 @@ export async function alignNarrationWithGroqWhisper(params: {
     const cred = await resolveUserProviderKey(params.userId, 'groq');
     if (!cred?.apiKey) return null;
 
-    const audioBytes = await fs.readFile(params.audioPath);
-    if (audioBytes.length < 1024 || audioBytes.length > 24 * 1024 * 1024) {
+    let uploadBytes = await fs.readFile(params.audioPath);
+    let ext = params.audioPath.toLowerCase().endsWith('.mp3') ? 'mp3' : 'wav';
+    let mime = ext === 'mp3' ? 'audio/mpeg' : 'audio/wav';
+
+    // Compress large 5-15 min WAV voiceovers into a compact 32kbps 16kHz mono MP3 (~2.4 MB per 10 min)
+    // so Groq Whisper aligns full long-form videos accurately without hitting the 25 MB upload limit.
+    if (uploadBytes.length > 18 * 1024 * 1024) {
+      const compactPath = `${params.audioPath}.whisper_16k.mp3`;
+      try {
+        await execFileAsync(
+          config.ffmpegPath,
+          [
+            '-y',
+            '-threads',
+            '1',
+            '-i',
+            params.audioPath,
+            '-ac',
+            '1',
+            '-ar',
+            '16000',
+            '-b:a',
+            '32k',
+            compactPath,
+          ],
+          { timeout: 60_000, maxBuffer: 2 * 1024 * 1024 }
+        );
+        uploadBytes = await fs.readFile(compactPath);
+        ext = 'mp3';
+        mime = 'audio/mpeg';
+      } finally {
+        await fs.rm(compactPath, { force: true }).catch(() => undefined);
+      }
+    }
+
+    if (uploadBytes.length < 1024 || uploadBytes.length > 24 * 1024 * 1024) {
       return null;
     }
 
-    const ext = params.audioPath.toLowerCase().endsWith('.mp3') ? 'mp3' : 'wav';
-    const mime = ext === 'mp3' ? 'audio/mpeg' : 'audio/wav';
     const langLower = (params.language || 'en').trim().toLowerCase();
     // For code-switched Hinglish, omit explicit language hint so Whisper tracks mixed tokens cleanly
     const whisperLang =
@@ -205,7 +237,7 @@ export async function alignNarrationWithGroqWhisper(params: {
     const modelsToTry = ['whisper-large-v3-turbo', 'whisper-large-v3'];
     for (const model of modelsToTry) {
       const form = new FormData();
-      form.append('file', new Blob([audioBytes], { type: mime }), `narration.${ext}`);
+      form.append('file', new Blob([uploadBytes], { type: mime }), `narration.${ext}`);
       form.append('model', model);
       form.append('response_format', 'verbose_json');
       form.append('timestamp_granularities[]', 'word');
@@ -215,7 +247,7 @@ export async function alignNarrationWithGroqWhisper(params: {
       }
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 30_000);
+      const timer = setTimeout(() => controller.abort(), 75_000);
       const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
         method: 'POST',
         headers: {

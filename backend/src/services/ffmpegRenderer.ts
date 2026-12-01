@@ -1267,24 +1267,31 @@ export async function renderVideoWithFfmpeg(
       const durSafe = Math.max(0.25, exactClipDurationSec).toFixed(3);
       const filters: string[] = [];
 
-      if (
+      const useFastCropMotion =
         transitionEffect === 'slide_left' ||
         transitionEffect === 'slide_right' ||
-        transitionEffect === 'slide_up'
-      ) {
-        // Static 1.22x overscale + smooth cubic ease-out crop whip-slide (fast, low RAM, zero drift)
-        const slideW = Math.ceil((width * 1.22) / 2) * 2;
-        const slideH = Math.ceil((height * 1.22) / 2) * 2;
+        transitionEffect === 'slide_up' ||
+        targetTotal > 120 ||
+        scaledClips.length > 35;
+
+      if (useFastCropMotion) {
+        // Static overscale + smooth cubic ease-out crop motion: 3-4x faster & lower RAM than eval=frame scale on 5-10m videos
+        const slideW = Math.ceil((width * 1.18) / 2) * 2;
+        const slideH = Math.ceil((height * 1.18) / 2) * 2;
         const xExpr =
           transitionEffect === 'slide_left'
             ? `(iw-ow)/2+(iw-ow)*0.48*pow(1-min(1\\,t/${transSec})\\,3)`
             : transitionEffect === 'slide_right'
               ? `(iw-ow)/2-(iw-ow)*0.48*pow(1-min(1\\,t/${transSec})\\,3)`
-              : `(iw-ow)/2`;
+              : transitionEffect === 'punch' || transitionEffect === 'zoom'
+                ? `(iw-ow)/2+(iw-ow)*0.22*(min(1\\,t/${durSafe})-0.5)`
+                : `(iw-ow)/2`;
         const yExpr =
           transitionEffect === 'slide_up'
             ? `(ih-oh)/2+(ih-oh)*0.48*pow(1-min(1\\,t/${transSec})\\,3)`
-            : `(ih-oh)/2`;
+            : transitionEffect === 'fade'
+              ? `(ih-oh)/2+(ih-oh)*0.18*(min(1\\,t/${durSafe})-0.5)`
+              : `(ih-oh)/2`;
         filters.push(
           `scale=${slideW}:${slideH}:force_original_aspect_ratio=increase`,
           `crop=${slideW}:${slideH}`,
@@ -1839,7 +1846,7 @@ async function buildMixedSfxTrack(params: {
         '44100',
         sfxOutPath,
       ],
-      { timeout: 15_000, maxBuffer: 2 * 1024 * 1024 }
+      { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }
     );
     return sfxOutPath;
   } catch {

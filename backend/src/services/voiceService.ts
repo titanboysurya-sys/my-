@@ -549,6 +549,99 @@ export async function synthesizeNarration(
   throw new Error(`Voice generation failed across configured providers (${errors.join(' | ')})`);
 }
 
+/**
+ * Splits long narration scripts cleanly at sentence boundaries so neither Gemini TTS nor
+ * ElevenLabs hits per-request character/audio duration ceilings on 5-15 minute videos.
+ */
+export function splitTextForTtsChunks(text: string, maxChars: number): string[] {
+  const clean = text.trim();
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+
+  const sentences = clean
+    .split(/(?<=[.!?।])\s+|\r?\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const chunks: string[] = [];
+  let current = '';
+
+  const flushCurrent = () => {
+    if (current.trim()) {
+      chunks.push(current.trim());
+      current = '';
+    }
+  };
+
+  for (const sentence of sentences) {
+    if (sentence.length > maxChars) {
+      flushCurrent();
+      // Split unusually long unpunctuated sentence cleanly at word boundaries
+      const words = sentence.split(/\s+/).filter(Boolean);
+      let part = '';
+      for (const word of words) {
+        if (part && part.length + 1 + word.length > maxChars) {
+          chunks.push(part);
+          part = word;
+        } else {
+          part = part ? `${part} ${word}` : word;
+        }
+      }
+      if (part) chunks.push(part);
+      continue;
+    }
+
+    if (current && current.length + 1 + sentence.length > maxChars) {
+      flushCurrent();
+      current = sentence;
+    } else {
+      current = current ? `${current} ${sentence}` : sentence;
+    }
+  }
+  flushCurrent();
+  return chunks.length > 0 ? chunks : [clean];
+}
+
+async function concatenateAudioBuffersWithFfmpeg(
+  buffers: Buffer[],
+  ext: 'wav' | 'mp3',
+  workDirHint: string
+): Promise<Buffer> {
+  if (buffers.length === 1) return buffers[0];
+  const baseDir = workDirHint && workDirHint.trim() ? workDirHint : os.tmpdir();
+  const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const partPaths: string[] = [];
+  const listPath = `${baseDir}/tts_concat_${stamp}.txt`;
+  const outPath = `${baseDir}/tts_joined_${stamp}.${ext}`;
+  try {
+    for (let i = 0; i < buffers.length; i++) {
+      const p = `${baseDir}/tts_part_${stamp}_${String(i).padStart(3, '0')}.${ext}`;
+      await fs.writeFile(p, buffers[i]);
+      partPaths.push(p);
+    }
+    const listBody = partPaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n');
+    await fs.writeFile(listPath, listBody, 'utf8');
+
+    const codecArgs =
+      ext === 'mp3'
+        ? ['-c:a', 'libmp3lame', '-b:a', '128k', '-ar', '24000', '-ac', '1']
+        : ['-c:a', 'pcm_s16le', '-ar', '24000', '-ac', '1'];
+
+    await execFileAsync(
+      config.ffmpegPath,
+      ['-y', '-threads', '1', '-f', 'concat', '-safe', '0', '-i', listPath, ...codecArgs, outPath],
+      { timeout: 90_000, maxBuffer: 4 * 1024 * 1024 }
+    );
+    return await fs.readFile(outPath);
+  } finally {
+    await Promise.all([
+      ...partPaths.map((p) => fs.rm(p, { force: true }).catch(() => undefined)),
+      fs.rm(listPath, { force: true }).catch(() => undefined),
+      fs.rm(outPath, { force: true }).catch(() => undefined),
+    ]);
+  }
+}
+
 async function generateWithElevenLabs(
   req: VoiceSynthesisRequest
 ): Promise<{ buffer: Buffer; ext: string; mimeType: string }> {
@@ -563,35 +656,44 @@ async function generateWithElevenLabs(
     ? req.voiceId
     : profile.elevenLabsVoiceId;
 
-  const res = await fetch(
-    `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
-    {
-      method: 'POST',
-      headers: {
-        'xi-api-key': cred.apiKey,
-        'Content-Type': 'application/json',
-        Accept: 'audio/mpeg',
-      },
-      body: JSON.stringify({
-        text: req.text,
-        model_id: 'eleven_multilingual_v2',
-        voice_settings: {
-          stability: 0.45,
-          similarity_boost: 0.78,
-          speed: Math.max(0.7, Math.min(1.2, req.speed || 1.0)),
-        },
-      }),
-    }
-  );
+  // ElevenLabs v2 caps single requests at 5,000 chars; chunk cleanly along sentences for 5-15m videos
+  const textChunks = splitTextForTtsChunks(req.text, 3600);
+  const audioParts: Buffer[] = [];
 
-  if (!res.ok) {
-    throw new Error(`ElevenLabs HTTP ${res.status}`);
+  for (const chunkText of textChunks) {
+    const res = await fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
+      {
+        method: 'POST',
+        headers: {
+          'xi-api-key': cred.apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
+        },
+        body: JSON.stringify({
+          text: chunkText,
+          model_id: 'eleven_multilingual_v2',
+          voice_settings: {
+            stability: 0.45,
+            similarity_boost: 0.78,
+            speed: Math.max(0.7, Math.min(1.2, req.speed || 1.0)),
+          },
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      throw new Error(`ElevenLabs HTTP ${res.status}`);
+    }
+    const buffer = Buffer.from(await res.arrayBuffer());
+    if (buffer.length < 1024) {
+      throw new Error('ElevenLabs returned empty audio buffer.');
+    }
+    audioParts.push(buffer);
   }
-  const buffer = Buffer.from(await res.arrayBuffer());
-  if (buffer.length < 1024) {
-    throw new Error('ElevenLabs returned empty audio buffer.');
-  }
-  return { buffer, ext: 'mp3', mimeType: 'audio/mpeg' };
+
+  const merged = await concatenateAudioBuffersWithFfmpeg(audioParts, 'mp3', req.workDir);
+  return { buffer: merged, ext: 'mp3', mimeType: 'audio/mpeg' };
 }
 
 async function applyAudioTempoBuffer(
@@ -609,7 +711,7 @@ async function applyAudioTempoBuffer(
     await execFileAsync(
       config.ffmpegPath,
       ['-y', '-i', inPath, '-af', `atempo=${clamped.toFixed(2)}`, outPath],
-      { timeout: 25_000 }
+      { timeout: 60_000 }
     );
     return await fs.readFile(outPath);
   } catch {
@@ -637,6 +739,24 @@ async function generateWithGeminiTts(
   const parsedVoiceover = parseDelimitedScriptSections(req.text);
   const pureSpokenText =
     parsedVoiceover.voiceoverScript || sanitizeSpokenNarration(req.text) || req.text.trim();
+
+  // Chunk long scripts (~1,600 chars / ~1.5-2 min per chunk) so 5-15 minute videos never hit Gemini TTS output limits
+  const textChunks = splitTextForTtsChunks(pureSpokenText, 1600);
+  if (textChunks.length > 1) {
+    const partWavBuffers: Buffer[] = [];
+    for (let idx = 0; idx < textChunks.length; idx++) {
+      const partRes = await generateWithGeminiTts({
+        ...req,
+        text: textChunks[idx],
+        speed: 1.0, // Apply tempo once after seamless concat so pacing stays uniform
+      });
+      partWavBuffers.push(partRes.buffer);
+    }
+    const mergedWav = await concatenateAudioBuffersWithFfmpeg(partWavBuffers, 'wav', req.workDir);
+    const pacedWav = await applyAudioTempoBuffer(mergedWav, 'wav', speedClamped);
+    return { buffer: pacedWav, ext: 'wav', mimeType: 'audio/wav' };
+  }
+
   const requestBody = JSON.stringify({
     contents: [
       {

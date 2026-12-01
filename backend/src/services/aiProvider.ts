@@ -216,6 +216,7 @@ class GeminiAIProvider implements AIProviderClient {
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
           generationConfig: {
             temperature: 0.7,
+            maxOutputTokens: 8192,
             responseMimeType: 'application/json',
           },
         }),
@@ -293,6 +294,7 @@ class OpenAICompatibleProvider implements AIProviderClient {
       body: JSON.stringify({
         model: this.model,
         temperature: 0.7,
+        max_tokens: 8192,
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: systemPrompt },
@@ -339,6 +341,7 @@ class GroqAIProvider implements AIProviderClient {
     const body: Record<string, unknown> = {
       model,
       temperature: 0.7,
+      max_tokens: 8192,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
@@ -846,26 +849,408 @@ Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} w
   };
 }
 
+const DANGLING_BREAK_WORDS = new Set([
+  'a', 'an', 'the', 'my', 'your', 'his', 'her', 'its', 'our', 'their',
+  'this', 'that', 'these', 'those', 'in', 'on', 'at', 'of', 'to', 'for',
+  'with', 'from', 'by', 'into', 'onto', 'over', 'under', 'about', 'around',
+  'as', 'is', 'am', 'are', 'was', 'were', 'be', 'been', 'being',
+  'massive', 'huge', 'big', 'small', 'tiny', 'very', 'more', 'most', 'new',
+  'old', 'great', 'deadly', 'thick', 'sudden', 'entire', 'whole', 'every',
+  'ek', 'ka', 'ke', 'ki', 'ko', 'se', 'me', 'mein', 'par', 'pe', 'ye', 'yeh', 'woh', 'vo',
+  'एक', 'का', 'के', 'की', 'को', 'से', 'में', 'पर', 'यह', 'वह', 'इस', 'उस',
+]);
+
+const SAFE_CONJUNCTION_STARTERS = new Set([
+  'and', 'but', 'while', 'because', 'when', 'until', 'before', 'after',
+  'which', 'where', 'then', 'so', 'yet', 'although', 'though', 'however',
+  'unless', 'since', 'as', 'aur', 'lekin', 'magar', 'kyunki', 'jab', 'tab', 'toh',
+  'और', 'लेकिन', 'मगर', 'परंतु', 'क्योंकि', 'जब', 'तब', 'तो', 'जिससे', 'ताकि', 'वरना',
+]);
+
+export interface ScenePlanTargets {
+  secPerScene: number;
+  targetWordsPerBeat: number;
+  maxWordsPerBeat: number;
+  recommendedScenes: number;
+  maxScenes: number;
+  effectiveDurationSec: number;
+}
+
 /**
- * Deterministic post-breakdown pacing guard: guarantees no scene sits on a static shot for 5-8s
- * when rapid 1-2s micro-beats are requested. Splits overly long multi-clause scenes cleanly at
- * punctuation or word boundaries while varying search keywords so every cut gets a fresh visual.
+ * Computes duration-proportional scene counts and beat sizes so short reels stay punchy
+ * AND long 5-15 minute scripts (700-2500+ words) get full visual coverage without ever
+ * hitting an artificial 13/24/32-clip ceiling.
+ */
+export function computeScenePlanTargets(
+  spokenWordsCount: number,
+  durationSeconds: number,
+  pace: 'viral_fast' | 'balanced' | 'cinematic'
+): ScenePlanTargets {
+  const estDurationFromWords = spokenWordsCount > 0 ? spokenWordsCount / 2.35 : durationSeconds;
+  const effectiveDurationSec = Math.max(
+    8,
+    spokenWordsCount >= 12 ? estDurationFromWords : durationSeconds
+  );
+
+  const isUltraLong = spokenWordsCount >= 700 || effectiveDurationSec >= 300;
+  const isMediumLong = !isUltraLong && (spokenWordsCount >= 260 || effectiveDurationSec >= 115);
+
+  const secPerScene = isUltraLong
+    ? pace === 'viral_fast'
+      ? 3.8
+      : pace === 'cinematic'
+        ? 6.2
+        : 4.8
+    : isMediumLong
+      ? pace === 'viral_fast'
+        ? 2.8
+        : pace === 'cinematic'
+          ? 4.8
+          : 3.6
+      : pace === 'viral_fast'
+        ? 2.1
+        : pace === 'cinematic'
+          ? 3.8
+          : 2.8;
+
+  const targetWordsPerBeat = isUltraLong
+    ? pace === 'viral_fast'
+      ? 11
+      : pace === 'cinematic'
+        ? 18
+        : 14
+    : isMediumLong
+      ? pace === 'viral_fast'
+        ? 9
+        : pace === 'cinematic'
+          ? 15
+          : 12
+      : pace === 'viral_fast'
+        ? 7
+        : pace === 'cinematic'
+          ? 12
+          : 9;
+
+  const maxWordsPerBeat = isUltraLong
+    ? pace === 'viral_fast'
+      ? 16
+      : pace === 'cinematic'
+        ? 26
+        : 20
+    : isMediumLong
+      ? pace === 'viral_fast'
+        ? 13
+        : pace === 'cinematic'
+          ? 21
+          : 17
+      : pace === 'viral_fast'
+        ? 10
+        : pace === 'cinematic'
+          ? 18
+          : 14;
+
+  const minScenes = 3;
+  // Scale upper ceiling proportionally with script length (supports 5-15+ minute videos cleanly!)
+  const maxScenes = Math.min(
+    220,
+    Math.max(45, Math.ceil(Math.max(spokenWordsCount, 60) / Math.max(5, targetWordsPerBeat * 0.7)) + 10)
+  );
+
+  const byWords = spokenWordsCount >= 12 ? Math.round(spokenWordsCount / targetWordsPerBeat) : 0;
+  const byDuration = Math.round(effectiveDurationSec / secPerScene);
+  const recommendedScenes = Math.max(
+    minScenes,
+    Math.min(maxScenes, byWords > 0 ? Math.max(byWords, Math.min(maxScenes, byDuration)) : byDuration)
+  );
+
+  return {
+    secPerScene,
+    targetWordsPerBeat,
+    maxWordsPerBeat,
+    recommendedScenes,
+    maxScenes,
+    effectiveDurationSec,
+  };
+}
+
+/**
+ * Splits a single long clause only at natural conjunctions or non-dangling word boundaries
+ * so noun phrases like "a school bus" or "a massive wildfire" are NEVER torn in half.
+ */
+function splitLongClauseSemantically(
+  clause: string,
+  maxWordsPerBeat: number,
+  minSubBeatWords = 3
+): string[] {
+  const words = clause.split(/\s+/).filter(Boolean);
+  if (words.length <= maxWordsPerBeat) return [clause.trim()];
+
+  // 1. Try splitting right before natural conjunctions/clause-starters
+  const splitIndices: number[] = [];
+  for (let i = minSubBeatWords; i <= words.length - minSubBeatWords; i++) {
+    const cleanWord = words[i].toLowerCase().replace(/^["'‘“(\[]+|[,.;:!?।"'’”)\]]+$/g, '');
+    if (SAFE_CONJUNCTION_STARTERS.has(cleanWord)) {
+      splitIndices.push(i);
+    }
+  }
+
+  if (splitIndices.length > 0) {
+    const out: string[] = [];
+    let start = 0;
+    for (const idx of splitIndices) {
+      const span = idx - start;
+      const remaining = words.length - idx;
+      if (span >= minSubBeatWords && remaining >= minSubBeatWords && (span >= Math.floor(maxWordsPerBeat * 0.55) || words.length - start > maxWordsPerBeat)) {
+        out.push(words.slice(start, idx).join(' '));
+        start = idx;
+      }
+    }
+    if (start < words.length) {
+      out.push(words.slice(start).join(' '));
+    }
+    if (out.length >= 2) {
+      // Recursively refine any segment still exceeding maxWordsPerBeat
+      return out.flatMap((part) =>
+        part.split(/\s+/).filter(Boolean).length > maxWordsPerBeat
+          ? splitLongClauseSemantically(part, maxWordsPerBeat, minSubBeatWords)
+          : [part]
+      );
+    }
+  }
+
+  // 2. Fallback: balanced split while nudging away from dangling articles/prepositions/adjectives
+  const numParts = Math.max(2, Math.ceil(words.length / maxWordsPerBeat));
+  const step = Math.ceil(words.length / numParts);
+  const parts: string[] = [];
+  let cursor = 0;
+
+  while (cursor < words.length) {
+    const remaining = words.length - cursor;
+    if (remaining <= maxWordsPerBeat) {
+      const tail = words.slice(cursor).join(' ');
+      if (remaining < minSubBeatWords && parts.length > 0) {
+        parts[parts.length - 1] = `${parts[parts.length - 1]} ${tail}`;
+      } else {
+        parts.push(tail);
+      }
+      break;
+    }
+
+    let cut = Math.min(words.length - minSubBeatWords, cursor + step);
+    // Avoid ending a beat on a dangling article/preposition/modifier (e.g., "a", "the", "massive")
+    let adjusted = cut;
+    for (let delta = 0; delta <= 2; delta++) {
+      const tryBack = cut - delta;
+      if (tryBack - cursor >= minSubBeatWords) {
+        const lastWord = words[tryBack - 1]
+          .toLowerCase()
+          .replace(/^["'‘“(\[]+|[,.;:!?।"'’”)\]]+$/g, '');
+        if (!DANGLING_BREAK_WORDS.has(lastWord)) {
+          adjusted = tryBack;
+          break;
+        }
+      }
+      const tryFwd = cut + delta;
+      if (tryFwd - cursor <= maxWordsPerBeat && words.length - tryFwd >= minSubBeatWords) {
+        const lastWord = words[tryFwd - 1]
+          .toLowerCase()
+          .replace(/^["'‘“(\[]+|[,.;:!?।"'’”)\]]+$/g, '');
+        if (!DANGLING_BREAK_WORDS.has(lastWord)) {
+          adjusted = tryFwd;
+          break;
+        }
+      }
+    }
+
+    parts.push(words.slice(cursor, adjusted).join(' '));
+    cursor = adjusted;
+  }
+
+  return parts.filter(Boolean);
+}
+
+/**
+ * Segments an entire spoken script (short Reel or 10-minute documentary) into complete,
+ * verbatim semantic beats strictly along sentence, clause, and conjunction boundaries so:
+ * - Concatenating all beats reproduces 100% of the spoken words in exact chronological order.
+ * - No noun phrase is torn mid-thought (fixing mismatches like "Imagine driving a school" / "bus while a massive").
+ */
+export function splitScriptIntoSemanticBeats(
+  script: string,
+  targetWordsPerBeat: number,
+  maxWordsPerBeat: number,
+  maxTotalBeats = 220
+): string[] {
+  const clean = sanitizeSpokenNarration(script);
+  if (!clean) return [];
+
+  // 1. Split along strong sentence boundaries (English + Hindi Devanagari purna viram "।")
+  const rawSentences = clean
+    .split(/(?<=[.!?।])\s+|\r?\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const unitClauses: string[] = [];
+  for (const sentence of rawSentences) {
+    const sWords = sentence.split(/\s+/).filter(Boolean);
+    if (sWords.length <= maxWordsPerBeat) {
+      unitClauses.push(sentence);
+      continue;
+    }
+
+    // Break long sentence along natural clause punctuation first (, ; : — –)
+    const punctClauses = sentence
+      .split(/(?<=[,;:\u2014\u2013])\s+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+
+    if (punctClauses.length >= 2) {
+      let acc: string[] = [];
+      for (const pc of punctClauses) {
+        const pcWords = pc.split(/\s+/).filter(Boolean);
+        if (acc.length > 0 && acc.length + pcWords.length > maxWordsPerBeat) {
+          unitClauses.push(...splitLongClauseSemantically(acc.join(' '), maxWordsPerBeat));
+          acc = [...pcWords];
+        } else {
+          acc.push(...pcWords);
+        }
+      }
+      if (acc.length > 0) {
+        unitClauses.push(...splitLongClauseSemantically(acc.join(' '), maxWordsPerBeat));
+      }
+    } else {
+      unitClauses.push(...splitLongClauseSemantically(sentence, maxWordsPerBeat));
+    }
+  }
+
+  // 2. Pack very short consecutive fragments gently up to targetWordsPerBeat (never overflowing maxWordsPerBeat)
+  const packed: string[] = [];
+  const minMergeWords = Math.max(3, Math.floor(targetWordsPerBeat * 0.45));
+  for (const unit of unitClauses) {
+    const uWords = unit.split(/\s+/).filter(Boolean).length;
+    if (packed.length === 0) {
+      packed.push(unit);
+      continue;
+    }
+    const prev = packed[packed.length - 1];
+    const prevWords = prev.split(/\s+/).filter(Boolean).length;
+    const prevEndsStrong = /[.!?।]$/.test(prev);
+
+    if (
+      (prevWords < minMergeWords || (!prevEndsStrong && uWords < minMergeWords)) &&
+      prevWords + uWords <= maxWordsPerBeat
+    ) {
+      packed[packed.length - 1] = `${prev} ${unit}`;
+    } else {
+      packed.push(unit);
+    }
+  }
+
+  // 3. If script is extraordinarily long (> maxTotalBeats), smoothly merge adjacent beats rather than dropping any tail!
+  while (packed.length > maxTotalBeats) {
+    let bestIdx = 0;
+    let bestSum = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < packed.length - 1; i++) {
+      const sum =
+        packed[i].split(/\s+/).filter(Boolean).length +
+        packed[i + 1].split(/\s+/).filter(Boolean).length;
+      if (sum < bestSum) {
+        bestSum = sum;
+        bestIdx = i;
+      }
+    }
+    packed.splice(bestIdx, 2, `${packed[bestIdx]} ${packed[bestIdx + 1]}`);
+  }
+
+  return packed;
+}
+
+export interface ScenePlanningChunk {
+  chunkIndex: number;
+  totalChunks: number;
+  startBeatIndex: number;
+  beats: Array<{ beatNumber: number; spokenText: string }>;
+  previousContext: string;
+  upcomingContext: string;
+}
+
+/**
+ * Groups pre-segmented semantic beats into bounded sequential chunks (~14 beats / ~210 words max)
+ * so every LLM scene-breakdown request stays well inside output token limits and never truncates.
+ */
+export function groupBeatsIntoPlanningChunks(
+  beats: string[],
+  maxBeatsPerChunk = 14,
+  maxWordsPerChunk = 210
+): ScenePlanningChunk[] {
+  if (beats.length === 0) return [];
+  const rawGroups: Array<{ startIdx: number; items: string[] }> = [];
+  let currentStart = 0;
+  let currentItems: string[] = [];
+  let currentWords = 0;
+
+  for (let i = 0; i < beats.length; i++) {
+    const wc = beats[i].split(/\s+/).filter(Boolean).length;
+    if (
+      currentItems.length > 0 &&
+      (currentItems.length >= maxBeatsPerChunk || currentWords + wc > maxWordsPerChunk)
+    ) {
+      rawGroups.push({ startIdx: currentStart, items: currentItems });
+      currentStart = i;
+      currentItems = [beats[i]];
+      currentWords = wc;
+    } else {
+      currentItems.push(beats[i]);
+      currentWords += wc;
+    }
+  }
+  if (currentItems.length > 0) {
+    rawGroups.push({ startIdx: currentStart, items: currentItems });
+  }
+
+  return rawGroups.map((group, idx) => {
+    const prevSlice = beats.slice(Math.max(0, group.startIdx - 2), group.startIdx);
+    const nextStart = group.startIdx + group.items.length;
+    const nextSlice = beats.slice(nextStart, Math.min(beats.length, nextStart + 2));
+    return {
+      chunkIndex: idx + 1,
+      totalChunks: rawGroups.length,
+      startBeatIndex: group.startIdx,
+      beats: group.items.map((text, offset) => ({
+        beatNumber: group.startIdx + offset + 1,
+        spokenText: text,
+      })),
+      previousContext: prevSlice.join(' '),
+      upcomingContext: nextSlice.join(' '),
+    };
+  });
+}
+
+/**
+ * Deterministic post-breakdown pacing guard: guarantees no scene sits on a static shot for too long
+ * while splitting ONLY at natural sentence, clause, or conjunction boundaries (never mid-phrase)
+ * and scaling cleanly to long-form 5-15 minute videos.
  */
 export function enforceMicroBeatScenePacing(
   scenes: GeneratedScene[],
   pace: 'viral_fast' | 'balanced' | 'cinematic',
-  maxTotalScenes = 45
+  maxTotalScenes?: number
 ): GeneratedScene[] {
   if (scenes.length === 0) return [];
-  const maxWordsPerBeat = pace === 'viral_fast' ? 8 : pace === 'balanced' ? 12 : 18;
-  const minSubBeatWords = 3;
+  const totalWordsAll = scenes.reduce(
+    (acc, s) => acc + sanitizeSpokenNarration(s.narration || s.subtitleText || '').split(/\s+/).filter(Boolean).length,
+    0
+  );
+  const targets = computeScenePlanTargets(totalWordsAll, Math.max(15, totalWordsAll / 2.35), pace);
+  const effectiveMaxTotal = maxTotalScenes ?? Math.max(targets.maxScenes, scenes.length * 2);
+  const maxWordsPerBeat = targets.maxWordsPerBeat;
   const out: GeneratedScene[] = [];
 
   for (const scene of scenes) {
     const cleanNar = sanitizeSpokenNarration(scene.narration || scene.subtitleText || '');
     const words = cleanNar.split(/\s+/).filter(Boolean);
 
-    if (words.length <= maxWordsPerBeat || out.length >= maxTotalScenes - 1) {
+    if (words.length <= maxWordsPerBeat || out.length >= effectiveMaxTotal - 1) {
       out.push({
         ...scene,
         narration: cleanNar,
@@ -874,59 +1259,19 @@ export function enforceMicroBeatScenePacing(
       continue;
     }
 
-    // First try splitting along natural clause punctuation (., !, ?, ;, :, ।, ,)
-    const rawClauses = cleanNar
-      .split(/(?<=[.!?।,;:])\s+/)
-      .map((c) => c.trim())
-      .filter(Boolean);
-
-    const chunks: string[] = [];
-    if (rawClauses.length >= 2) {
-      let acc: string[] = [];
-      for (const clause of rawClauses) {
-        const cWords = clause.split(/\s+/).filter(Boolean);
-        if (acc.length > 0 && acc.length + cWords.length > maxWordsPerBeat) {
-          chunks.push(acc.join(' '));
-          acc = [...cWords];
-        } else {
-          acc.push(...cWords);
-        }
-      }
-      if (acc.length > 0) {
-        if (acc.length < minSubBeatWords && chunks.length > 0) {
-          chunks[chunks.length - 1] = `${chunks[chunks.length - 1]} ${acc.join(' ')}`;
-        } else {
-          chunks.push(acc.join(' '));
-        }
-      }
-    }
-
-    // If still too long (single long sentence), split evenly into balanced micro-beats
-    const finalChunks: string[] = [];
-    for (const chunk of chunks.length > 0 ? chunks : [cleanNar]) {
-      const cWords = chunk.split(/\s+/).filter(Boolean);
-      if (cWords.length <= maxWordsPerBeat) {
-        finalChunks.push(chunk);
-        continue;
-      }
-      const numParts = Math.min(4, Math.max(2, Math.ceil(cWords.length / maxWordsPerBeat)));
-      const step = Math.ceil(cWords.length / numParts);
-      for (let i = 0; i < cWords.length; i += step) {
-        const slice = cWords.slice(i, i + step);
-        if (slice.length < minSubBeatWords && finalChunks.length > 0) {
-          finalChunks[finalChunks.length - 1] = `${finalChunks[finalChunks.length - 1]} ${slice.join(' ')}`;
-        } else {
-          finalChunks.push(slice.join(' '));
-        }
-      }
-    }
+    const finalChunks = splitScriptIntoSemanticBeats(
+      cleanNar,
+      targets.targetWordsPerBeat,
+      maxWordsPerBeat,
+      Math.max(1, effectiveMaxTotal - out.length)
+    );
 
     const totalSubDur = Math.max(1.0 * finalChunks.length, scene.estimatedDuration);
     const totalWords = Math.max(1, words.length);
     const alts = [scene.primaryKeyword, ...(scene.alternativeKeywords || [])].filter(Boolean);
 
     finalChunks.forEach((subText, subIdx) => {
-      if (out.length >= maxTotalScenes) return;
+      if (out.length >= effectiveMaxTotal) return;
       const subWords = subText.split(/\s+/).filter(Boolean).length;
       const rotatedPrimary = alts[subIdx % Math.max(1, alts.length)] || scene.primaryKeyword;
       const rotatedAlts = alts.filter((k) => k !== rotatedPrimary);
@@ -947,6 +1292,29 @@ export function enforceMicroBeatScenePacing(
   return out.map((s, idx) => ({ ...s, sceneNumber: idx + 1 }));
 }
 
+function extractFallbackEnglishKeywords(text: string, fallbackTopic: string): string {
+  const stop = new Set([
+    'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'under',
+    'about', 'their', 'there', 'which', 'while', 'being', 'were', 'was', 'have',
+    'has', 'had', 'will', 'would', 'could', 'should', 'they', 'them', 'then',
+    'than', 'just', 'like', 'even', 'very', 'more', 'most', 'some', 'such', 'only',
+  ]);
+  const tokens = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !stop.has(w));
+  if (tokens.length >= 2) {
+    return tokens.slice(0, 3).join(' ');
+  }
+  const topicTokens = fallbackTopic
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !stop.has(w));
+  return [...tokens, ...topicTokens].slice(0, 3).join(' ') || fallbackTopic.trim().slice(0, 40) || 'documentary scene';
+}
+
 export async function generateSceneBreakdownWithAI(
   ai: AIProviderClient,
   params: {
@@ -959,6 +1327,7 @@ export async function generateSceneBreakdownWithAI(
     format: '9:16' | '16:9' | '1:1';
     editingPace?: 'viral_fast' | 'balanced' | 'cinematic';
     characterBible?: string | null;
+    onChunkProgress?: (chunkIndex: number, totalChunks: number) => Promise<void> | void;
   }
 ): Promise<GeneratedScene[]> {
   const parsedVoiceover = parseDelimitedScriptSections(params.narrationText);
@@ -969,94 +1338,142 @@ export async function generateSceneBreakdownWithAI(
   const characterBible = (params.characterBible || '').trim();
 
   const pace = params.editingPace || (params.format === '9:16' ? 'viral_fast' : 'balanced');
-  const secPerScene = pace === 'viral_fast' ? 1.65 : pace === 'cinematic' ? 3.4 : 2.3;
-  const targetWordsPerBeat = pace === 'viral_fast' ? 5 : pace === 'cinematic' ? 10 : 7;
-  const minScenes = 3;
-  const maxScenes = pace === 'viral_fast' ? 45 : pace === 'balanced' ? 32 : 24;
-
   const spokenWordsCount = cleanScript.split(/\s+/).filter(Boolean).length;
-  const estDurationFromWords = spokenWordsCount > 0 ? spokenWordsCount / 2.35 : params.durationSeconds;
-  const effectiveDuration = Math.max(8, spokenWordsCount >= 12 ? estDurationFromWords : params.durationSeconds);
-
-  const byWords = spokenWordsCount >= 12 ? Math.round(spokenWordsCount / targetWordsPerBeat) : 0;
-  const byDuration = Math.round(effectiveDuration / secPerScene);
-  const recommendedScenes = Math.max(
-    minScenes,
-    Math.min(maxScenes, byWords > 0 ? Math.max(byWords, Math.min(maxScenes, byDuration)) : byDuration)
-  );
+  const targets = computeScenePlanTargets(spokenWordsCount, params.durationSeconds, pace);
   const lang = resolveLanguageMeta(params.language);
+
+  // Pre-segment the entire script into complete, verbatim semantic beats (sentence/clause-safe)
+  // and plan in bounded ~14-beat chunks so 1000-word / 5-15 minute scripts NEVER truncate at ~13 clips!
+  const semanticBeats = splitScriptIntoSemanticBeats(
+    cleanScript,
+    targets.targetWordsPerBeat,
+    targets.maxWordsPerBeat,
+    targets.maxScenes
+  );
+  if (semanticBeats.length === 0) {
+    throw new Error('Scene breakdown produced zero scenes.');
+  }
+  const chunks = groupBeatsIntoPlanningChunks(semanticBeats, 14, 210);
 
   const characterRule = characterBible
     ? `\n5. CHARACTER CONSISTENCY LOCK (MANDATORY): Whenever the main character appears, keep their EXACT appearance, clothing, age, colors, and art style from characterBible ("${characterBible}") consistent across EVERY scene's visualDescription and primaryKeyword, and use mediaTypePreference: "image".`
     : '';
 
-  const systemPrompt = `You are a precision documentary & YouTube Shorts video editor breaking a pure Voiceover Script into rapid, tightly synchronized 1-2 second micro-scenes where EVERY SINGLE CUT literally depicts the exact phrase/words spoken at that exact moment.
+  const systemPrompt = `You are a precision documentary & YouTube visual director matching EVERY spoken voiceover beat 1-to-1 with the EXACT literal visual that belongs on screen while those words are spoken.
 RULES:
-1. VERBATIM 1:1 WORD-FOR-WORD COVERAGE: Split voiceoverScript sequentially from start to finish into ~${recommendedScenes} rapid micro-beats (~${secPerScene.toFixed(1)}s and ~${targetWordsPerBeat} words each; NEVER lump long multi-sentence paragraphs into one scene!) so concatenating all scenes[].narration reproduces 100% of voiceoverScript in exact chronological order without skipping, summarizing, adding, or translating a single word.
-2. SPOKEN-ONLY SUBTITLES: Both scenes[].narration and scenes[].subtitleText MUST contain ONLY the exact spoken words from voiceoverScript in ${lang.name} — NEVER copy anything from videoVisualInstructionsContext, [Scene], [Visual], camera notes, or labels into narration or subtitleText.
-3. MICRO-BEAT LITERAL VISUAL QUERIES (SENTENCE-BY-SENTENCE & WORD-BY-WORD MATCH):
-   - Every single scene's visualDescription, primaryKeyword (2-4 concrete English words), and alternativeKeywords MUST depict the SPECIFIC literal subject, person, animal, object, number, or action spoken inside THAT exact 1-2 second beat — NEVER repeat the same generic query across consecutive scenes!
-   - If the narration is in Hindi, Hinglish, or another non-English language, accurately translate the literal subject and action of THAT beat into clear English for visualDescription, primaryKeyword, and alternativeKeywords.
-   - NEVER search abstract nouns or literalized metaphors/idioms (e.g. NEVER search "storm", "time bomb", "secret", "danger", "facts", "future", "success", "concept", "motivation", "problem" unless the narrator is literally talking about weather or explosives!). Instead depict the real concrete scene (e.g. for "Nvidia credit rating crisis", use "nvidia microchip circuit board", "stock market red chart", "corporate skyscraper finance").
+1. STRICT 1:1 BEAT COVERAGE (MANDATORY): You are given an ordered list of numbered spoken beats (beats[].beatNumber & beats[].spokenText). You MUST return EXACTLY ONE scene object in scenes[] for EVERY SINGLE beatNumber in order — NEVER skip, merge, drop, summarize, or stop early!
+2. CONTEXT-AWARE LITERAL VISUALS (NO BROKEN FRAGMENTS):
+   - Read previousStoryContext, all beats in this chunk, and upcomingContext together so pronouns ("he", "she", "it", "they", "वह", "उसने") and ongoing action ALWAYS depict the true concrete subject (e.g. if the story is about a school bus driver escaping a wildfire, "he kept driving through smoke" MUST depict "school bus driving through wildfire smoke", NOT a generic man!).
+   - Every scene's visualDescription, primaryKeyword (2-4 concrete English words), and 2 distinct alternativeKeywords MUST literally depict what is spoken in THAT exact beat — NEVER repeat the exact same generic primaryKeyword across consecutive beats!
+   - If spokenText is in Hindi, Hinglish, or another non-English language, accurately translate the literal physical subject, setting, and action of THAT exact beat into clear, concrete English for visualDescription, primaryKeyword, and alternativeKeywords.
+   - NEVER search abstract nouns or vague words (e.g. NEVER use "massive object", "situation", "concept", "future", "problem", "secret", "danger", "facts", "motivation"). Always describe the specific visible real-world scene/person/object/action!
+3. SPOKEN-ONLY SUBTITLES: Copy beats[].spokenText verbatim into narration and subtitleText in ${lang.name}. NEVER put visual cues or camera notes into narration/subtitleText.
 4. SMART MEDIA TYPE ROUTING:
-   - Use mediaTypePreference: "image" whenever the beat mentions a SPECIFIC named real-world person, CEO, politician, company, brand, logo, landmark, historical figure/artifact (e.g. "Jensen Huang", "Nvidia", "Taj Mahal", "Albert Einstein") OR a cartoon / animated / fictional storybook character — so real Wikimedia/Openverse photos or Lexica/AI Horde illustrations match accurately.
-   - Use mediaTypePreference: "video" for concrete filmable stock actions and real-world scenes (e.g. "engineer soldering microchip", "stock ticker red screen", "doctor examining xray", "rocket launch pad fire").
-   - Use snappy transitions from ["punch", "flash", "cut", "slide", "zoom"].${characterRule}
+   - Use mediaTypePreference: "image" whenever the beat mentions a SPECIFIC named real-world person, CEO, politician, company, brand, logo, landmark, historical figure/artifact OR a cartoon / animated / fictional storybook character.
+   - Use mediaTypePreference: "video" for concrete filmable real-world footage and actions.
+   - Vary transitions naturally across ["punch", "slide_left", "slide_right", "zoom", "flash", "fade"].${characterRule}
 Return strictly valid JSON.`;
 
-  const userPrompt = JSON.stringify({
-    topic: params.topic,
-    niche: params.niche,
-    narrationLanguageCode: lang.code,
-    narrationLanguageName: lang.name,
-    format: params.format,
-    editingPace: pace,
-    targetTotalDurationSeconds: Math.round(effectiveDuration),
-    spokenWordCount: spokenWordsCount,
-    recommendedSceneCount: recommendedScenes,
-    maxWordsPerSceneBeat: pace === 'viral_fast' ? 8 : pace === 'balanced' ? 12 : 16,
-    characterBible: characterBible || undefined,
-    voiceoverScript: cleanScript,
-    videoVisualInstructionsContext: visualContext || undefined,
-    requiredJsonSchema: {
-      scenes: [
-        {
-          sceneNumber: 1,
-          narration: `exact verbatim short spoken beat (${targetWordsPerBeat} words) from voiceoverScript in ${lang.name} (NEVER visual cues)`,
-          estimatedDuration: secPerScene,
-          visualDescription: 'concrete literal physical visual scene depicting the exact words spoken in this 1-2s beat (in English)',
-          primaryKeyword: 'concrete 2-4 word english visual search query specific to this beat',
-          alternativeKeywords: ['concrete english alt query 1', 'concrete english alt query 2'],
-          mediaTypePreference: 'video or image (image for named people/brands/landmarks/cartoons)',
-          transition: 'punch',
-          subtitleText: `exact verbatim spoken words in ${lang.name} matching narration`,
-        },
-      ],
-    },
-  });
+  const allScenes: GeneratedScene[] = [];
+  const transitionsCycle = ['punch', 'slide_left', 'zoom', 'slide_right', 'flash', 'slide_up'];
 
-  const result = await ai.generateJson<{ scenes: GeneratedScene[] }>(systemPrompt, userPrompt);
-  const rawScenes = Array.isArray(result.scenes) ? result.scenes : [];
-  if (rawScenes.length === 0) {
-    throw new Error('Scene breakdown produced zero scenes.');
+  for (const chunk of chunks) {
+    if (params.onChunkProgress) {
+      await params.onChunkProgress(chunk.chunkIndex, chunk.totalChunks);
+    }
+
+    const userPrompt = JSON.stringify({
+      topic: params.topic,
+      niche: params.niche,
+      narrationLanguageCode: lang.code,
+      narrationLanguageName: lang.name,
+      format: params.format,
+      editingPace: pace,
+      chunkProgress: `${chunk.chunkIndex} of ${chunk.totalChunks}`,
+      characterBible: characterBible || undefined,
+      previousStoryContext: chunk.previousContext || undefined,
+      upcomingContext: chunk.upcomingContext || undefined,
+      videoVisualInstructionsContext: visualContext ? visualContext.slice(0, 1500) : undefined,
+      beats: chunk.beats,
+      requiredJsonSchema: {
+        scenes: [
+          {
+            beatNumber: chunk.beats[0].beatNumber,
+            visualDescription: 'concrete literal physical visual scene depicting this exact beat in full story context (in English)',
+            primaryKeyword: 'concrete 2-4 word english visual search query specific to this beat',
+            alternativeKeywords: ['distinct concrete english alt query 1', 'distinct concrete english alt query 2'],
+            mediaTypePreference: 'video or image',
+            transition: 'punch | slide_left | slide_right | zoom | flash | fade',
+          },
+        ],
+      },
+    });
+
+    type RawChunkScene = Partial<GeneratedScene> & { beatNumber?: number };
+    let rawChunkScenes: RawChunkScene[] = [];
+    try {
+      const result = await ai.generateJson<{ scenes?: RawChunkScene[] }>(systemPrompt, userPrompt);
+      rawChunkScenes = Array.isArray(result.scenes) ? result.scenes : [];
+    } catch (err) {
+      if (chunks.length === 1) {
+        throw err;
+      }
+      console.warn(
+        `[AutoTube AI] Scene chunk ${chunk.chunkIndex}/${chunk.totalChunks} failed (${
+          err instanceof Error ? err.message : String(err)
+        }); retrying once before deterministic fallback.`
+      );
+      try {
+        const retry = await ai.generateJson<{ scenes?: RawChunkScene[] }>(systemPrompt, userPrompt);
+        rawChunkScenes = Array.isArray(retry.scenes) ? retry.scenes : [];
+      } catch {
+        rawChunkScenes = [];
+      }
+    }
+
+    // Index LLM scenes by explicit beatNumber / sceneNumber, falling back cleanly to positional alignment
+    const byBeatNumber = new Map<number, RawChunkScene>();
+    for (const s of rawChunkScenes) {
+      const bn = Number(s.beatNumber ?? s.sceneNumber);
+      if (Number.isInteger(bn) && bn >= chunk.beats[0].beatNumber && bn <= chunk.beats[chunk.beats.length - 1].beatNumber) {
+        if (!byBeatNumber.has(bn)) byBeatNumber.set(bn, s);
+      }
+    }
+
+    for (let i = 0; i < chunk.beats.length; i++) {
+      const beat = chunk.beats[i];
+      const matched = byBeatNumber.get(beat.beatNumber) || rawChunkScenes[i];
+      const beatWords = beat.spokenText.split(/\s+/).filter(Boolean).length;
+      const estimatedDuration = Math.max(
+        1.2,
+        Math.round((beatWords / 2.35) * 10) / 10
+      );
+      const fallbackKw = extractFallbackEnglishKeywords(beat.spokenText, params.topic);
+      const primaryKw = (matched?.primaryKeyword || '').trim() || fallbackKw;
+      const altKws = Array.isArray(matched?.alternativeKeywords)
+        ? matched.alternativeKeywords.map((k) => String(k).trim()).filter(Boolean)
+        : [];
+      const visualDesc =
+        (matched?.visualDescription || '').trim() ||
+        `Cinematic scene illustrating ${primaryKw} in ${params.topic}`;
+
+      allScenes.push({
+        sceneNumber: beat.beatNumber,
+        narration: beat.spokenText,
+        estimatedDuration,
+        visualDescription: visualDesc,
+        primaryKeyword: primaryKw,
+        alternativeKeywords: altKws.length > 0 ? altKws : [fallbackKw],
+        mediaTypePreference: matched?.mediaTypePreference === 'image' ? 'image' : 'video',
+        transition:
+          (matched?.transition || '').trim() ||
+          transitionsCycle[(beat.beatNumber - 1) % transitionsCycle.length],
+        subtitleText: beat.spokenText,
+      });
+    }
   }
-  const normalized = rawScenes.map((s, idx) => {
-    const cleanNar = sanitizeSpokenNarration(s.narration || '');
-    const cleanSub = sanitizeSpokenNarration(s.subtitleText || '') || cleanNar;
-    return {
-      sceneNumber: idx + 1,
-      narration: cleanNar,
-      estimatedDuration: Math.max(1.0, Number(s.estimatedDuration || secPerScene)),
-      visualDescription: (s.visualDescription || params.topic).trim(),
-      primaryKeyword: (s.primaryKeyword || params.niche).trim(),
-      alternativeKeywords: Array.isArray(s.alternativeKeywords) ? s.alternativeKeywords : [],
-      mediaTypePreference: s.mediaTypePreference === 'image' ? 'image' : 'video',
-      transition: s.transition || (idx === 0 ? 'punch' : 'cut'),
-      subtitleText: cleanSub,
-    } satisfies GeneratedScene;
-  });
 
-  return enforceMicroBeatScenePacing(normalized, pace, maxScenes);
+  return allScenes.map((s, idx) => ({ ...s, sceneNumber: idx + 1 }));
 }
 
 export interface SceneVisualCandidateSummary {
@@ -1076,9 +1493,9 @@ export interface SceneVisualVerificationDecision {
 }
 
 /**
- * Single-call batch semantic verifier that checks every scene's candidate visuals against the
- * EXACT spoken voiceover beat. Rejects generic/off-topic stock clips (e.g. random people, dust,
- * homonyms) and supplies a refined search query + concrete image generation prompt when needed.
+ * Chunked batch semantic verifier that checks EVERY scene's candidate visuals against the
+ * EXACT spoken voiceover beat (automatically batching into ~14-scene calls so 5-10 minute
+ * videos with 60-150+ scenes never overflow context or silently skip verification).
  */
 export async function verifySceneVisualMatchesWithAI(
   ai: AIProviderClient,
@@ -1112,79 +1529,83 @@ RULES:
    - "imagePrompt": a vivid 10-18 word concrete English visual prompt describing the exact subject, action, setting, and lighting for AI image generation${params.isCartoon ? ' (in colorful 3D cartoon style)' : ''}.
 Return strictly valid JSON.`;
 
-  const userPrompt = JSON.stringify({
-    topic: params.topic,
-    niche: params.niche,
-    isCartoon: params.isCartoon,
-    scenes: params.scenes.map((s) => ({
-      sceneNumber: s.sceneNumber,
-      narration: s.narration.slice(0, 220),
-      visualDescription: s.visualDescription.slice(0, 180),
-      primaryKeyword: s.primaryKeyword,
-      candidates: s.candidates.map((c) => ({
-        idx: c.idx,
-        mediaType: c.mediaType,
-        provider: c.provider,
-        description: c.description.slice(0, 160),
-        lexicalScore: c.lexicalScore,
+  const batchSize = 14;
+  for (let offset = 0; offset < params.scenes.length; offset += batchSize) {
+    const batch = params.scenes.slice(offset, offset + batchSize);
+    const userPrompt = JSON.stringify({
+      topic: params.topic,
+      niche: params.niche,
+      isCartoon: params.isCartoon,
+      scenes: batch.map((s) => ({
+        sceneNumber: s.sceneNumber,
+        narration: s.narration.slice(0, 220),
+        visualDescription: s.visualDescription.slice(0, 180),
+        primaryKeyword: s.primaryKeyword,
+        candidates: s.candidates.map((c) => ({
+          idx: c.idx,
+          mediaType: c.mediaType,
+          provider: c.provider,
+          description: c.description.slice(0, 160),
+          lexicalScore: c.lexicalScore,
+        })),
       })),
-    })),
-    requiredJsonSchema: {
-      decisions: [
-        {
-          sceneNumber: 1,
-          selectedIdx: 0,
-          confidence: 88,
-          refinedQuery: 'optional 2-4 word concrete english query if selectedIdx is null',
-          imagePrompt: 'optional 10-18 word vivid literal visual prompt if selectedIdx is null',
-        },
-      ],
-    },
-  });
+      requiredJsonSchema: {
+        decisions: [
+          {
+            sceneNumber: batch[0].sceneNumber,
+            selectedIdx: 0,
+            confidence: 88,
+            refinedQuery: 'optional 2-4 word concrete english query if selectedIdx is null',
+            imagePrompt: 'optional 10-18 word vivid literal visual prompt if selectedIdx is null',
+          },
+        ],
+      },
+    });
 
-  try {
-    const raw = await ai.generateJson<{
-      decisions?: Array<{
-        sceneNumber?: number;
-        selectedIdx?: number | null;
-        confidence?: number;
-        refinedQuery?: string;
-        imagePrompt?: string;
-      }>;
-    }>(systemPrompt, userPrompt);
+    try {
+      const raw = await ai.generateJson<{
+        decisions?: Array<{
+          sceneNumber?: number;
+          selectedIdx?: number | null;
+          confidence?: number;
+          refinedQuery?: string;
+          imagePrompt?: string;
+        }>;
+      }>(systemPrompt, userPrompt);
 
-    const validSceneMap = new Map(params.scenes.map((s) => [s.sceneNumber, s]));
-    for (const item of raw.decisions || []) {
-      const sn = Number(item.sceneNumber);
-      const scene = validSceneMap.get(sn);
-      if (!scene) continue;
+      const validSceneMap = new Map(batch.map((s) => [s.sceneNumber, s]));
+      for (const item of raw.decisions || []) {
+        const sn = Number(item.sceneNumber);
+        const scene = validSceneMap.get(sn);
+        if (!scene) continue;
 
-      const rawIdx = item.selectedIdx;
-      const validIdx =
-        typeof rawIdx === 'number' &&
-        Number.isInteger(rawIdx) &&
-        scene.candidates.some((c) => c.idx === rawIdx)
-          ? rawIdx
-          : null;
-      const conf = Math.max(0, Math.min(100, Math.round(Number(item.confidence ?? (validIdx !== null ? 70 : 20)))));
-      decisions.set(sn, {
-        sceneNumber: sn,
-        selectedIdx: conf >= 55 ? validIdx : null,
-        confidence: conf,
-        refinedQuery: typeof item.refinedQuery === 'string' && item.refinedQuery.trim()
-          ? item.refinedQuery.trim().slice(0, 80)
-          : undefined,
-        imagePrompt: typeof item.imagePrompt === 'string' && item.imagePrompt.trim()
-          ? item.imagePrompt.trim().slice(0, 240)
-          : undefined,
-      });
+        const rawIdx = item.selectedIdx;
+        const validIdx =
+          typeof rawIdx === 'number' &&
+          Number.isInteger(rawIdx) &&
+          scene.candidates.some((c) => c.idx === rawIdx)
+            ? rawIdx
+            : null;
+        const conf = Math.max(0, Math.min(100, Math.round(Number(item.confidence ?? (validIdx !== null ? 70 : 20)))));
+        decisions.set(sn, {
+          sceneNumber: sn,
+          selectedIdx: conf >= 55 ? validIdx : null,
+          confidence: conf,
+          refinedQuery: typeof item.refinedQuery === 'string' && item.refinedQuery.trim()
+            ? item.refinedQuery.trim().slice(0, 80)
+            : undefined,
+          imagePrompt: typeof item.imagePrompt === 'string' && item.imagePrompt.trim()
+            ? item.imagePrompt.trim().slice(0, 240)
+            : undefined,
+        });
+      }
+    } catch (err) {
+      console.warn(
+        `[AutoTube AI] Batch visual verification chunk (${offset + 1}-${offset + batch.length}) skipped (non-fatal): ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
     }
-  } catch (err) {
-    console.warn(
-      `[AutoTube AI] Batch visual verification skipped (non-fatal): ${
-        err instanceof Error ? err.message : String(err)
-      }`
-    );
   }
 
   return decisions;

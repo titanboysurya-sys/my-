@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,17 +18,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -49,9 +47,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,10 +67,8 @@ import com.example.core.network.PublishProjectRequest
 import com.example.core.network.ReplaceSceneMediaRequest
 import com.example.core.network.RerenderProjectRequest
 import com.example.core.network.SceneDto
-import com.example.core.network.SceneOverrideRequest
 import com.example.core.network.UpdateProjectSettingsRequest
 import com.example.ui.components.BrandingAndMixerSection
-import com.example.ui.components.MediaSourceAndLinksSection
 import com.example.ui.components.ReplaceClipSheet
 import com.example.ui.components.SceneTimelineCard
 import com.example.ui.components.StatusPill
@@ -83,13 +79,15 @@ import com.example.ui.components.ThumbnailStudioCard
 import com.example.ui.components.ViralProductionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
-import com.example.ui.components.downloadVideoWithManager
-import com.example.ui.components.parseCustomMediaLinks
+import com.example.ui.components.downloadVideoToDownloads
 import com.example.ui.components.shareVideoLink
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
+import com.example.ui.theme.StudioAmber
+import com.example.ui.theme.StudioEmerald
 import com.example.ui.viewmodel.StudioUiState
 import com.example.ui.viewmodel.VoiceSettingsUiState
+import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -100,6 +98,7 @@ fun ProjectDetailScreen(
     uiState: StudioUiState,
     voiceState: VoiceSettingsUiState = VoiceSettingsUiState(),
     channels: List<CachedYouTubeChannelEntity> = emptyList(),
+    connectedProviders: Set<String> = emptySet(),
     onLoadDetail: (String) -> Unit,
     onSaveScript: (projectId: String, narration: String, titleIdea: String?, approveAndContinue: Boolean) -> Unit,
     onRegenerateScript: (projectId: String, tone: String, durationSeconds: Int) -> Unit,
@@ -123,6 +122,7 @@ fun ProjectDetailScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(projectId) {
         onLoadDetail(projectId)
@@ -136,6 +136,8 @@ fun ProjectDetailScreen(
         mutableStateOf(latestScript?.narrationText ?: latestScript?.scriptText ?: "")
     }
     var tone by remember { mutableStateOf("engaging") }
+    var isDownloadingMp4 by remember(projectId) { mutableStateOf(false) }
+    var showDeleteDialog by remember(projectId) { mutableStateOf(false) }
 
     val seoMap = project?.seoMetadata.orEmpty()
     val uploadMap = project?.uploadConfig.orEmpty()
@@ -204,13 +206,6 @@ fun ProjectDetailScreen(
     var editSubtitlePosition by remember(project?.id, subMap["position"]) {
         mutableStateOf(subMap["position"]?.toString()?.ifBlank { "bottom_safe" } ?: "bottom_safe")
     }
-    var editMediaSourceMode by remember(project?.id, uploadMap["media_source_mode"]) {
-        mutableStateOf(uploadMap["media_source_mode"]?.toString()?.ifBlank { "all" } ?: "all")
-    }
-    var editCustomLinksText by remember(project?.id, uploadMap["custom_media_urls"]) {
-        val urls = (uploadMap["custom_media_urls"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
-        mutableStateOf(urls.joinToString("\n"))
-    }
     var editEditingPace by remember(project?.id, uploadMap["editing_pace"]) {
         mutableStateOf(uploadMap["editing_pace"]?.toString()?.ifBlank { "viral_fast" } ?: "viral_fast")
     }
@@ -229,8 +224,32 @@ fun ProjectDetailScreen(
     var editHookBannerEnabled by remember(project?.id, uploadMap["hook_banner"]) {
         mutableStateOf(uploadMap["hook_banner"] as? Boolean ?: true)
     }
+    var editWatermarkEnabled by remember(project?.id, uploadMap["watermark_enabled"]) {
+        mutableStateOf(uploadMap["watermark_enabled"] as? Boolean ?: true)
+    }
     var editWatermarkText by remember(project?.id, uploadMap["watermark_text"]) {
-        mutableStateOf(uploadMap["watermark_text"]?.toString().orEmpty())
+        mutableStateOf(
+            uploadMap["watermark_text"]?.toString()?.ifBlank { "Yashora Reel Generator" }
+                ?: "Yashora Reel Generator"
+        )
+    }
+    var editWatermarkPosition by remember(project?.id, uploadMap["watermark_position"]) {
+        mutableStateOf(uploadMap["watermark_position"]?.toString()?.ifBlank { "top_right" } ?: "top_right")
+    }
+    var editWatermarkOpacity by remember(project?.id, uploadMap["watermark_opacity"]) {
+        mutableStateOf((uploadMap["watermark_opacity"] as? Number)?.toDouble()?.coerceIn(0.35, 1.0) ?: 0.92)
+    }
+    var editWatermarkSize by remember(project?.id, uploadMap["watermark_size"]) {
+        mutableStateOf(uploadMap["watermark_size"]?.toString()?.ifBlank { "medium" } ?: "medium")
+    }
+    var editOutroBrandingEnabled by remember(project?.id, uploadMap["outro_branding_enabled"]) {
+        mutableStateOf(uploadMap["outro_branding_enabled"] as? Boolean ?: true)
+    }
+    var editOutroBrandingText by remember(project?.id, uploadMap["outro_branding_text"]) {
+        mutableStateOf(
+            uploadMap["outro_branding_text"]?.toString()?.ifBlank { "Made by Yashora Reel Generator" }
+                ?: "Made by Yashora Reel Generator"
+        )
     }
     var editSubscribeCtaEnabled by remember(project?.id, uploadMap["subscribe_cta_enabled"]) {
         mutableStateOf(uploadMap["subscribe_cta_enabled"] as? Boolean ?: false)
@@ -250,33 +269,56 @@ fun ProjectDetailScreen(
     var editDuckingEnabled by remember(project?.id, musicMap["ducking_enabled"]) {
         mutableStateOf(musicMap["ducking_enabled"] as? Boolean ?: true)
     }
+
     var replacingScene by remember(project?.id) { mutableStateOf<SceneDto?>(null) }
-    var regenerateVoiceOnRerender by remember { mutableStateOf(true) }
+    var regenerateVoiceOnRerender by remember { mutableStateOf(false) }
     var refetchMediaOnRerender by remember { mutableStateOf(false) }
-    var expandCreativeStudio by remember(project?.id, project?.status) {
+
+    var expandPublishCard by remember(project?.id, project?.status) {
         mutableStateOf(project?.status == "ready_for_review")
     }
-
-    val sceneKeywordsMap = remember(project?.id, detail?.scenes?.size) {
-        mutableStateMapOf<String, String>().apply {
-            detail?.scenes?.forEach { sc -> this[sc.id] = sc.primaryKeyword }
-        }
-    }
-    val sceneCustomUrlMap = remember(project?.id, detail?.scenes?.size) {
-        mutableStateMapOf<String, String>().apply {
-            detail?.scenes?.forEach { sc ->
-                val existingUrl = sc.searchKeywords
-                    .firstOrNull { it.startsWith("custom_url:") }
-                    ?.removePrefix("custom_url:")
-                    .orEmpty()
-                this[sc.id] = existingUrl
-            }
-        }
+    var expandThumbnailStudio by remember(project?.id) { mutableStateOf(false) }
+    var expandCreativeStudio by remember(project?.id) { mutableStateOf(false) }
+    var expandScriptEditor by remember(project?.id, project?.status) {
+        mutableStateOf(project?.status == "draft" || project?.status == "awaiting_script_approval")
     }
 
     val computedPublishAtIso = if (schedulePublishLater) {
         buildUtcIsoFromLocalDateTime(scheduledDateMillis, scheduledHour, scheduledMinute)
     } else null
+
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Delete Video Project?") },
+            text = {
+                Text(
+                    "Are you sure you want to permanently delete \"${project?.title ?: "this project"}\"? This action cannot be undone."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteDialog = false
+                        onDeleteProject(projectId)
+                        onBack()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_delete_project_button")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteDialog = false },
+                    modifier = Modifier.testTag("cancel_delete_project_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     if (showDatePicker) {
         val datePickerState = rememberDatePickerState(initialSelectedDateMillis = scheduledDateMillis)
@@ -310,42 +352,36 @@ fun ProjectDetailScreen(
         )
     }
 
-    fun buildSettingsPayload(): UpdateProjectSettingsRequest {
-        val sceneOverrides = detail?.scenes?.map { sc ->
-            SceneOverrideRequest(
-                sceneId = sc.id,
-                primaryKeyword = sceneKeywordsMap[sc.id]?.trim()?.takeIf { it.isNotBlank() },
-                customMediaUrl = sceneCustomUrlMap[sc.id]?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) }
-            )
-        }
-        return UpdateProjectSettingsRequest(
-            title = publishTitle.trim().takeIf { it.isNotBlank() },
-            description = publishDescription.trim(),
-            tags = publishTagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(25),
-            voiceProvider = editVoiceProvider,
-            voiceId = editVoiceId,
-            voiceSpeed = editVoiceSpeed,
-            subtitlePreset = editSubtitlePreset,
-            subtitlePosition = editSubtitlePosition,
-            subtitlesEnabled = editSubtitlesEnabled,
-            mediaSourceMode = editMediaSourceMode,
-            customMediaUrls = parseCustomMediaLinks(editCustomLinksText),
-            sceneOverrides = sceneOverrides,
-            editingPace = editEditingPace,
-            bgmMood = editBgmMood,
-            sfxEnabled = editSfxEnabled,
-            colorGrade = editColorGrade,
-            whisperSync = editWhisperSync,
-            hookBannerEnabled = editHookBannerEnabled,
-            characterBible = editCharacterBible.trim(),
-            watermarkText = editWatermarkText.trim(),
-            subscribeCtaEnabled = editSubscribeCtaEnabled,
-            narrationVolume = editNarrationVolume,
-            musicVolume = editMusicVolume,
-            sfxVolume = editSfxVolume,
-            duckingEnabled = editDuckingEnabled
-        )
-    }
+    fun buildSettingsPayload(): UpdateProjectSettingsRequest = UpdateProjectSettingsRequest(
+        title = publishTitle.trim().takeIf { it.isNotBlank() },
+        description = publishDescription.trim(),
+        tags = publishTagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(25),
+        voiceProvider = editVoiceProvider,
+        voiceId = editVoiceId,
+        voiceSpeed = editVoiceSpeed,
+        subtitlePreset = editSubtitlePreset,
+        subtitlePosition = editSubtitlePosition,
+        subtitlesEnabled = editSubtitlesEnabled,
+        editingPace = editEditingPace,
+        bgmMood = editBgmMood,
+        sfxEnabled = editSfxEnabled,
+        colorGrade = editColorGrade,
+        whisperSync = editWhisperSync,
+        hookBannerEnabled = editHookBannerEnabled,
+        characterBible = editCharacterBible.trim(),
+        watermarkEnabled = editWatermarkEnabled,
+        watermarkText = editWatermarkText.trim().ifBlank { "Yashora Reel Generator" },
+        watermarkPosition = editWatermarkPosition,
+        watermarkOpacity = editWatermarkOpacity,
+        watermarkSize = editWatermarkSize,
+        outroBrandingEnabled = editOutroBrandingEnabled,
+        outroBrandingText = editOutroBrandingText.trim().ifBlank { "Made by Yashora Reel Generator" },
+        subscribeCtaEnabled = editSubscribeCtaEnabled,
+        narrationVolume = editNarrationVolume,
+        musicVolume = editMusicVolume,
+        sfxVolume = editSfxVolume,
+        duckingEnabled = editDuckingEnabled
+    )
 
     replacingScene?.let { activeScene ->
         ReplaceClipSheet(
@@ -353,6 +389,7 @@ fun ProjectDetailScreen(
             searchResults = uiState.sceneMediaSearchResults,
             isSearching = uiState.isSearchingSceneMedia,
             isReplacing = uiState.isReplacingSceneMedia,
+            connectedProviders = connectedProviders,
             onSearch = { q, mType, prov ->
                 onSearchSceneMedia(projectId, activeScene.id, q, mType, prov)
             },
@@ -375,7 +412,7 @@ fun ProjectDetailScreen(
             .fillMaxSize()
             .testTag("project_detail_screen"),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
             Row(
@@ -413,10 +450,8 @@ fun ProjectDetailScreen(
                     Icon(Icons.Rounded.Refresh, contentDescription = "Refresh project")
                 }
                 IconButton(
-                    onClick = {
-                        onDeleteProject(projectId)
-                        onBack()
-                    }
+                    onClick = { showDeleteDialog = true },
+                    modifier = Modifier.testTag("project_delete_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
@@ -444,13 +479,26 @@ fun ProjectDetailScreen(
                     ProjectVideoPreviewCard(
                         project = project,
                         videoUrl = project.videoSignedUrl,
+                        isDownloading = isDownloadingMp4,
                         onDownload = {
-                            val ok = downloadVideoWithManager(context, project.videoSignedUrl, project.title)
-                            onNotifyUser(
-                                if (ok) "Downloading MP4 to your phone's Downloads folder..."
-                                else "Could not start MP4 download. Check network and retry.",
-                                !ok
-                            )
+                            if (isDownloadingMp4) return@ProjectVideoPreviewCard
+                            scope.launch {
+                                isDownloadingMp4 = true
+                                val result = downloadVideoToDownloads(
+                                    context = context,
+                                    videoUrl = project.videoSignedUrl,
+                                    title = project.title
+                                )
+                                isDownloadingMp4 = false
+                                result.onSuccess { savedName ->
+                                    onNotifyUser("Saved to Downloads/$savedName", false)
+                                }.onFailure { err ->
+                                    onNotifyUser(
+                                        err.message ?: "Could not save MP4. Tap Refresh and retry.",
+                                        true
+                                    )
+                                }
+                            }
                         },
                         onShare = { shareVideoLink(context, project.videoSignedUrl, project.title) }
                     )
@@ -468,54 +516,76 @@ fun ProjectDetailScreen(
                 }
 
                 item {
-                    ThumbnailStudioCard(
-                        defaultHeadline = publishTitle.ifBlank { project.title },
-                        currentThumbnailUrl = project.thumbnailSignedUrl,
-                        variations = uiState.thumbnailVariations,
-                        isGenerating = uiState.isGeneratingThumbnails,
-                        isApplying = uiState.isApplyingThumbnail,
-                        onGenerateVariations = { headline -> onGenerateThumbnails(projectId, headline) },
-                        onSelectVariation = { storagePath -> onSelectThumbnail(projectId, storagePath) }
-                    )
+                    val isAwaitingReview = project.status == "ready_for_review"
+                    CollapsibleStudioCard(
+                        title = if (isAwaitingReview) "Final Review & Publish to YouTube" else "Publish to YouTube",
+                        subtitle = if (isAwaitingReview) "Edit title/tags or push directly to YouTube" else "Upload rendered MP4 directly without re-rendering",
+                        icon = Icons.Rounded.CloudUpload,
+                        iconTint = if (isAwaitingReview) StudioEmerald else SignalCrimson,
+                        expanded = expandPublishCard,
+                        onToggle = { expandPublishCard = !expandPublishCard },
+                        testTag = "toggle_publish_card_button",
+                        accentBorderColor = if (isAwaitingReview) StudioEmerald else null
+                    ) {
+                        ProjectPublishCardContent(
+                            isAwaitingReview = isAwaitingReview,
+                            isLoading = uiState.isLoading,
+                            publishTitle = publishTitle,
+                            publishDescription = publishDescription,
+                            publishTagsCsv = publishTagsCsv,
+                            publishPrivacy = publishPrivacy,
+                            channels = channels,
+                            selectedChannelId = selectedChannelId,
+                            schedulePublishLater = schedulePublishLater,
+                            scheduledDateMillis = scheduledDateMillis,
+                            scheduledHour = scheduledHour,
+                            scheduledMinute = scheduledMinute,
+                            computedPublishAtIso = computedPublishAtIso,
+                            onTitleChange = { publishTitle = it },
+                            onDescriptionChange = { publishDescription = it },
+                            onTagsChange = { publishTagsCsv = it },
+                            onPrivacyChange = { publishPrivacy = it },
+                            onSelectChannel = { selectedChannelId = it },
+                            onScheduleLaterChange = { schedulePublishLater = it },
+                            onPickDate = { showDatePicker = true },
+                            onPickTime = { showTimePicker = true },
+                            onPublishClick = {
+                                onPublishProject(
+                                    projectId,
+                                    PublishProjectRequest(
+                                        title = publishTitle.trim().takeIf { it.isNotBlank() },
+                                        description = publishDescription.trim(),
+                                        tags = publishTagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(25),
+                                        privacyStatus = if (schedulePublishLater) "private" else publishPrivacy,
+                                        scheduledPublishTime = computedPublishAtIso,
+                                        youtubeAccountId = selectedChannelId
+                                    )
+                                )
+                            }
+                        )
+                    }
                 }
 
                 item {
-                    ProjectPublishCard(
-                        isAwaitingReview = project.status == "ready_for_review",
-                        isLoading = uiState.isLoading,
-                        publishTitle = publishTitle,
-                        publishDescription = publishDescription,
-                        publishTagsCsv = publishTagsCsv,
-                        publishPrivacy = publishPrivacy,
-                        channels = channels,
-                        selectedChannelId = selectedChannelId,
-                        schedulePublishLater = schedulePublishLater,
-                        scheduledDateMillis = scheduledDateMillis,
-                        scheduledHour = scheduledHour,
-                        scheduledMinute = scheduledMinute,
-                        computedPublishAtIso = computedPublishAtIso,
-                        onTitleChange = { publishTitle = it },
-                        onDescriptionChange = { publishDescription = it },
-                        onTagsChange = { publishTagsCsv = it },
-                        onPrivacyChange = { publishPrivacy = it },
-                        onSelectChannel = { selectedChannelId = it },
-                        onScheduleLaterChange = { schedulePublishLater = it },
-                        onPickDate = { showDatePicker = true },
-                        onPickTime = { showTimePicker = true },
-                        onPublishClick = {
-                            onPublishProject(
-                                projectId,
-                                PublishProjectRequest(
-                                    title = publishTitle.trim().takeIf { it.isNotBlank() },
-                                    description = publishDescription.trim(),
-                                    tags = publishTagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(25),
-                                    privacyStatus = if (schedulePublishLater) "private" else publishPrivacy,
-                                    scheduledPublishTime = computedPublishAtIso,
-                                    youtubeAccountId = selectedChannelId
-                                )
-                            )
-                        }
-                    )
+                    CollapsibleStudioCard(
+                        title = "Thumbnail Studio",
+                        subtitle = "Generate & apply high-CTR thumbnail variations",
+                        icon = Icons.Rounded.Image,
+                        iconTint = StudioAmber,
+                        expanded = expandThumbnailStudio,
+                        onToggle = { expandThumbnailStudio = !expandThumbnailStudio },
+                        testTag = "toggle_thumbnail_studio_button"
+                    ) {
+                        ThumbnailStudioCard(
+                            defaultHeadline = publishTitle.ifBlank { project.title },
+                            currentThumbnailUrl = project.thumbnailSignedUrl,
+                            variations = uiState.thumbnailVariations,
+                            isGenerating = uiState.isGeneratingThumbnails,
+                            isApplying = uiState.isApplyingThumbnail,
+                            onGenerateVariations = { headline -> onGenerateThumbnails(projectId, headline) },
+                            onSelectVariation = { storagePath -> onSelectThumbnail(projectId, storagePath) }
+                        )
+                    }
                 }
             } else {
                 if (!project.thumbnailSignedUrl.isNullOrBlank()) {
@@ -560,198 +630,174 @@ fun ProjectDetailScreen(
             }
 
             item {
-                Card(
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                CollapsibleStudioCard(
+                    title = "Voice, Subtitles & Yashora Branding",
+                    subtitle = "Voice: $editVoiceId • Subtitles: ${editSubtitlePreset.uppercase()} • Watermark & Outro",
+                    icon = Icons.Rounded.Tune,
+                    iconTint = PipelineCyan,
+                    expanded = expandCreativeStudio,
+                    onToggle = { expandCreativeStudio = !expandCreativeStudio },
+                    testTag = "toggle_creative_studio_button"
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    VoiceSelectorSection(
+                        selectedProvider = editVoiceProvider,
+                        selectedVoiceId = editVoiceId,
+                        voiceSpeed = editVoiceSpeed,
+                        onProviderChange = {
+                            editVoiceProvider = it
+                            regenerateVoiceOnRerender = true
+                        },
+                        onVoiceChange = {
+                            editVoiceId = it
+                            regenerateVoiceOnRerender = true
+                        },
+                        onSpeedChange = {
+                            editVoiceSpeed = it
+                            regenerateVoiceOnRerender = true
+                        },
+                        voices = voiceState.voices,
+                        previewingVoiceId = voiceState.previewingVoiceId,
+                        playingVoiceId = voiceState.playingVoiceId,
+                        previewError = voiceState.previewError,
+                        onPreviewVoice = { vid ->
+                            onPreviewVoice(vid, editVoiceProvider, project.language, editVoiceSpeed)
+                        },
+                        onStopPreview = onStopVoicePreview,
+                        onOpenFullVoiceStudio = onOpenVoiceStudio
+                    )
+                    HorizontalDivider()
+                    SubtitleStyleSelectorSection(
+                        enabled = editSubtitlesEnabled,
+                        selectedPreset = editSubtitlePreset,
+                        selectedPosition = editSubtitlePosition,
+                        onEnabledChange = { editSubtitlesEnabled = it },
+                        onPresetChange = { editSubtitlePreset = it },
+                        onPositionChange = { editSubtitlePosition = it }
+                    )
+                    HorizontalDivider()
+                    ViralProductionControlsSection(
+                        editingPace = editEditingPace,
+                        bgmMood = editBgmMood,
+                        sfxEnabled = editSfxEnabled,
+                        colorGrade = editColorGrade,
+                        whisperSync = editWhisperSync,
+                        hookBannerEnabled = editHookBannerEnabled,
+                        onEditingPaceChange = { editEditingPace = it },
+                        onBgmMoodChange = { editBgmMood = it },
+                        onSfxEnabledChange = { editSfxEnabled = it },
+                        onColorGradeChange = { editColorGrade = it },
+                        onWhisperSyncChange = { editWhisperSync = it },
+                        onHookBannerEnabledChange = { editHookBannerEnabled = it }
+                    )
+                    HorizontalDivider()
+                    BrandingAndMixerSection(
+                        watermarkText = editWatermarkText,
+                        subscribeCtaEnabled = editSubscribeCtaEnabled,
+                        characterBible = editCharacterBible,
+                        narrationVolume = editNarrationVolume,
+                        musicVolume = editMusicVolume,
+                        sfxVolume = editSfxVolume,
+                        duckingEnabled = editDuckingEnabled,
+                        onWatermarkTextChange = { editWatermarkText = it },
+                        onSubscribeCtaChange = { editSubscribeCtaEnabled = it },
+                        onCharacterBibleChange = { editCharacterBible = it },
+                        onNarrationVolumeChange = { editNarrationVolume = it },
+                        onMusicVolumeChange = { editMusicVolume = it },
+                        onSfxVolumeChange = { editSfxVolume = it },
+                        onDuckingEnabledChange = { editDuckingEnabled = it },
+                        watermarkEnabled = editWatermarkEnabled,
+                        watermarkPosition = editWatermarkPosition,
+                        watermarkOpacity = editWatermarkOpacity,
+                        watermarkSize = editWatermarkSize,
+                        outroBrandingEnabled = editOutroBrandingEnabled,
+                        outroBrandingText = editOutroBrandingText,
+                        onWatermarkEnabledChange = { editWatermarkEnabled = it },
+                        onWatermarkPositionChange = { editWatermarkPosition = it },
+                        onWatermarkOpacityChange = { editWatermarkOpacity = it },
+                        onWatermarkSizeChange = { editWatermarkSize = it },
+                        onOutroBrandingEnabledChange = { editOutroBrandingEnabled = it },
+                        onOutroBrandingTextChange = { editOutroBrandingText = it }
+                    )
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
+                        Checkbox(
+                            checked = regenerateVoiceOnRerender,
+                            onCheckedChange = { regenerateVoiceOnRerender = it }
+                        )
+                        Text("Regenerate Voice", style = MaterialTheme.typography.bodySmall)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Checkbox(
+                            checked = refetchMediaOnRerender,
+                            onCheckedChange = { refetchMediaOnRerender = it }
+                        )
+                        Text("Refetch Clips", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSaveSettingsAndRerender(projectId, buildSettingsPayload(), null) },
+                            enabled = !uiState.isLoading,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { expandCreativeStudio = !expandCreativeStudio }
-                                .testTag("toggle_creative_studio_button"),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .weight(0.9f)
+                                .height(48.dp)
+                                .testTag("save_project_settings_button")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.Tune, contentDescription = null, tint = PipelineCyan)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column {
-                                    Text("Customize Voice, Subtitles & Branding", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        text = "Voice: $editVoiceId • Style: ${editSubtitlePreset.uppercase()} • Tap to edit & re-render",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            Icon(
-                                imageVector = if (expandCreativeStudio) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = "Toggle studio editor"
-                            )
+                            Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Save Only")
                         }
-
-                        if (expandCreativeStudio) {
-                            HorizontalDivider()
-                            VoiceSelectorSection(
-                                selectedProvider = editVoiceProvider,
-                                selectedVoiceId = editVoiceId,
-                                voiceSpeed = editVoiceSpeed,
-                                onProviderChange = {
-                                    editVoiceProvider = it
-                                    regenerateVoiceOnRerender = true
-                                },
-                                onVoiceChange = {
-                                    editVoiceId = it
-                                    regenerateVoiceOnRerender = true
-                                },
-                                onSpeedChange = {
-                                    editVoiceSpeed = it
-                                    regenerateVoiceOnRerender = true
-                                },
-                                voices = voiceState.voices,
-                                previewingVoiceId = voiceState.previewingVoiceId,
-                                playingVoiceId = voiceState.playingVoiceId,
-                                previewError = voiceState.previewError,
-                                onPreviewVoice = { vid ->
-                                    onPreviewVoice(vid, editVoiceProvider, project.language, editVoiceSpeed)
-                                },
-                                onStopPreview = onStopVoicePreview,
-                                onOpenFullVoiceStudio = onOpenVoiceStudio
-                            )
-                            HorizontalDivider()
-                            SubtitleStyleSelectorSection(
-                                enabled = editSubtitlesEnabled,
-                                selectedPreset = editSubtitlePreset,
-                                selectedPosition = editSubtitlePosition,
-                                onEnabledChange = { editSubtitlesEnabled = it },
-                                onPresetChange = { editSubtitlePreset = it },
-                                onPositionChange = { editSubtitlePosition = it }
-                            )
-                            HorizontalDivider()
-                            MediaSourceAndLinksSection(
-                                mediaSourceMode = editMediaSourceMode,
-                                customLinksText = editCustomLinksText,
-                                onModeChange = {
-                                    editMediaSourceMode = it
-                                    refetchMediaOnRerender = true
-                                },
-                                onCustomLinksChange = {
-                                    editCustomLinksText = it
-                                    if (it.isNotBlank()) refetchMediaOnRerender = true
-                                }
-                            )
-                            HorizontalDivider()
-                            ViralProductionControlsSection(
-                                editingPace = editEditingPace,
-                                bgmMood = editBgmMood,
-                                sfxEnabled = editSfxEnabled,
-                                colorGrade = editColorGrade,
-                                whisperSync = editWhisperSync,
-                                hookBannerEnabled = editHookBannerEnabled,
-                                onEditingPaceChange = { editEditingPace = it },
-                                onBgmMoodChange = { editBgmMood = it },
-                                onSfxEnabledChange = { editSfxEnabled = it },
-                                onColorGradeChange = { editColorGrade = it },
-                                onWhisperSyncChange = { editWhisperSync = it },
-                                onHookBannerEnabledChange = { editHookBannerEnabled = it }
-                            )
-                            HorizontalDivider()
-                            BrandingAndMixerSection(
-                                watermarkText = editWatermarkText,
-                                subscribeCtaEnabled = editSubscribeCtaEnabled,
-                                characterBible = editCharacterBible,
-                                narrationVolume = editNarrationVolume,
-                                musicVolume = editMusicVolume,
-                                sfxVolume = editSfxVolume,
-                                duckingEnabled = editDuckingEnabled,
-                                onWatermarkTextChange = { editWatermarkText = it },
-                                onSubscribeCtaChange = { editSubscribeCtaEnabled = it },
-                                onCharacterBibleChange = { editCharacterBible = it },
-                                onNarrationVolumeChange = { editNarrationVolume = it },
-                                onMusicVolumeChange = { editMusicVolume = it },
-                                onSfxVolumeChange = { editSfxVolume = it },
-                                onDuckingEnabledChange = { editDuckingEnabled = it }
-                            )
-                            HorizontalDivider()
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = regenerateVoiceOnRerender,
-                                    onCheckedChange = { regenerateVoiceOnRerender = it }
+                        Button(
+                            onClick = {
+                                onSaveSettingsAndRerender(
+                                    projectId,
+                                    buildSettingsPayload(),
+                                    RerenderProjectRequest(
+                                        regenerateVoice = regenerateVoiceOnRerender,
+                                        refetchMedia = refetchMediaOnRerender,
+                                        regenerateScenes = false,
+                                        reviewBeforeUpload = true
+                                    )
                                 )
-                                Text("Regenerate Voiceover", style = MaterialTheme.typography.bodySmall)
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Checkbox(
-                                    checked = refetchMediaOnRerender,
-                                    onCheckedChange = { refetchMediaOnRerender = it }
-                                )
-                                Text("Refetch Visual Media", style = MaterialTheme.typography.bodySmall)
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = { onSaveSettingsAndRerender(projectId, buildSettingsPayload(), null) },
-                                    enabled = !uiState.isLoading,
-                                    modifier = Modifier
-                                        .weight(0.9f)
-                                        .height(48.dp)
-                                        .testTag("save_project_settings_button")
-                                ) {
-                                    Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Save Only")
-                                }
-                                Button(
-                                    onClick = {
-                                        onSaveSettingsAndRerender(
-                                            projectId,
-                                            buildSettingsPayload(),
-                                            RerenderProjectRequest(
-                                                regenerateVoice = regenerateVoiceOnRerender,
-                                                refetchMedia = refetchMediaOnRerender,
-                                                regenerateScenes = false,
-                                                reviewBeforeUpload = true
-                                            )
-                                        )
-                                    },
-                                    enabled = !uiState.isLoading,
-                                    modifier = Modifier
-                                        .weight(1.3f)
-                                        .height(48.dp)
-                                        .testTag("save_and_rerender_button"),
-                                    colors = ButtonDefaults.buttonColors(containerColor = SignalCrimson)
-                                ) {
-                                    Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Save & Re-Render")
-                                }
-                            }
+                            },
+                            enabled = !uiState.isLoading,
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .height(48.dp)
+                                .testTag("save_and_rerender_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = SignalCrimson)
+                        ) {
+                            Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Save & Re-Render")
                         }
                     }
                 }
             }
 
             item {
-                ProjectScriptEditorCard(
-                    version = latestScript?.version ?: 1,
-                    scriptText = scriptText,
-                    onScriptChange = { scriptText = it },
-                    onSave = { onSaveScript(projectId, scriptText, project.title, false) },
-                    onRegenerate = { onRegenerateScript(projectId, tone, project.durationSeconds) },
-                    onApproveAndContinue = { onSaveScript(projectId, scriptText, project.title, true) }
-                )
+                val wordCount = scriptText.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+                CollapsibleStudioCard(
+                    title = "Script Editor (v${latestScript?.version ?: 1})",
+                    subtitle = "$wordCount words • Tap to view or edit narration",
+                    icon = Icons.Rounded.Description,
+                    iconTint = StudioEmerald,
+                    expanded = expandScriptEditor,
+                    onToggle = { expandScriptEditor = !expandScriptEditor },
+                    testTag = "toggle_script_editor_button"
+                ) {
+                    ProjectScriptEditorContent(
+                        scriptText = scriptText,
+                        onScriptChange = { scriptText = it },
+                        onSave = { onSaveScript(projectId, scriptText, project.title, false) },
+                        onRegenerate = { onRegenerateScript(projectId, tone, project.durationSeconds) },
+                        onApproveAndContinue = { onSaveScript(projectId, scriptText, project.title, true) }
+                    )
+                }
             }
 
             if (detail.scenes.isNotEmpty()) {
@@ -760,46 +806,18 @@ fun ProjectDetailScreen(
                     .associateBy { it.sceneId!! }
                 item {
                     StudioSectionHeader(
-                        title = "Scenes & Clip Replacement (${detail.scenes.size})",
-                        subtitle = "Tap Replace Clip on any scene or segment in the timeline above"
+                        title = "Scenes (${detail.scenes.size})",
+                        subtitle = "Swap any single clip from connected sources or your device gallery"
                     )
                 }
                 items(detail.scenes, key = { it.id }) { scene ->
                     ProjectSceneItemCard(
                         scene = scene,
                         sceneAsset = assetBySceneId[scene.id],
-                        keywordValue = sceneKeywordsMap[scene.id] ?: scene.primaryKeyword,
-                        customUrlValue = sceneCustomUrlMap[scene.id].orEmpty(),
-                        onKeywordChange = { sceneKeywordsMap[scene.id] = it },
-                        onCustomUrlChange = { sceneCustomUrlMap[scene.id] = it },
                         onReplaceClipClick = { replacingScene = scene }
                     )
                 }
                 item {
-                    Button(
-                        onClick = {
-                            onSaveSettingsAndRerender(
-                                projectId,
-                                buildSettingsPayload(),
-                                RerenderProjectRequest(
-                                    regenerateVoice = false,
-                                    refetchMedia = true,
-                                    regenerateScenes = false,
-                                    reviewBeforeUpload = true
-                                )
-                            )
-                        },
-                        enabled = !uiState.isLoading,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("apply_scene_media_rerender_button"),
-                        colors = ButtonDefaults.buttonColors(containerColor = PipelineCyan)
-                    ) {
-                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Apply Scene Media & Re-Render Video")
-                    }
                     Spacer(modifier = Modifier.height(16.dp))
                 }
             }

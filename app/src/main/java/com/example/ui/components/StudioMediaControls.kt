@@ -1,10 +1,19 @@
 package com.example.ui.components
 
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -894,40 +903,162 @@ fun parseCustomMediaLinks(raw: String): List<String> =
         .distinct()
         .take(15)
 
+private val mp4DownloadClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+}
+
+private fun sanitizeDownloadFileName(title: String): String {
+    val safeTitle = title
+        .replace(Regex("[^a-zA-Z0-9 _-]"), "")
+        .trim()
+        .replace(Regex("\\s+"), "_")
+        .take(44)
+        .ifBlank { "Yashora_Video" }
+    return "${safeTitle}_${System.currentTimeMillis() % 10000}.mp4"
+}
+
 /**
- * Downloads the rendered MP4 video straight into the device's Downloads folder using Android's
- * system DownloadManager (zero storage permissions needed on Android 10+).
+ * Reliable, Play-Policy-compliant MP4 download into the device's Downloads folder.
+ * Uses OkHttp -> MediaStore.Downloads on Android 10+ (API 29+, zero storage permissions,
+ * bypasses OEM DownloadManager freezes/notification SecurityExceptions), with automatic
+ * fallback to DownloadManager and system browser on older Android versions.
+ */
+suspend fun downloadVideoToDownloads(
+    context: Context,
+    videoUrl: String,
+    title: String
+): Result<String> = withContext(Dispatchers.IO) {
+    val cleanUrl = videoUrl.trim()
+    val uri = runCatching { Uri.parse(cleanUrl) }.getOrNull()
+    val scheme = uri?.scheme?.lowercase()
+    if (uri == null || (scheme != "https" && scheme != "http")) {
+        return@withContext Result.failure(IllegalArgumentException("Invalid video download link. Refresh the project and retry."))
+    }
+
+    val fileName = sanitizeDownloadFileName(title)
+
+    // Primary path: Android 10+ MediaStore.Downloads via OkHttp (works on Xiaomi, Vivo, Oppo, Samsung, Pixel)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val directResult = runCatching {
+            val request = Request.Builder()
+                .url(cleanUrl)
+                .header("Accept", "video/mp4,*/*")
+                .build()
+            mp4DownloadClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val hint = if (response.code == 400 || response.code == 403 || response.code == 404) {
+                        "Video link expired (HTTP ${response.code}). Tap Refresh and retry."
+                    } else {
+                        "Server returned HTTP ${response.code}."
+                    }
+                    throw IOException(hint)
+                }
+                val body = response.body ?: throw IOException("Empty video response from server.")
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IOException("Could not create file in Downloads folder.")
+                try {
+                    resolver.openOutputStream(itemUri)?.use { out ->
+                        body.byteStream().use { input ->
+                            input.copyTo(out, bufferSize = 32 * 1024)
+                        }
+                    } ?: throw IOException("Could not open Downloads output stream.")
+
+                    val completeValues = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    resolver.update(itemUri, completeValues, null, null)
+                    fileName
+                } catch (err: Throwable) {
+                    runCatching { resolver.delete(itemUri, null, null) }
+                    throw err
+                }
+            }
+        }
+        if (directResult.isSuccess) return@withContext directResult
+    }
+
+    // Fallback 1: System DownloadManager (try public Downloads, then app-scoped ExternalFilesDir)
+    val dmOk = downloadVideoWithManager(context, cleanUrl, title)
+    if (dmOk) {
+        return@withContext Result.success(fileName)
+    }
+
+    // Fallback 2: Hand off directly to system browser so download never hits a dead end
+    val openedBrowser = withContext(Dispatchers.Main) {
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            true
+        }.getOrDefault(false)
+    }
+    if (openedBrowser) {
+        return@withContext Result.success("Opened in browser for download")
+    }
+
+    Result.failure(IOException("Could not download MP4. Tap Refresh to renew the video link and retry."))
+}
+
+/**
+ * Fallback system DownloadManager enqueue helper with graceful notification/path handling.
  */
 fun downloadVideoWithManager(
     context: Context,
     videoUrl: String,
     title: String
 ): Boolean {
-    return runCatching {
-        val uri = Uri.parse(videoUrl)
-        require(uri.scheme.equals("https", ignoreCase = true)) { "Only HTTPS video URLs can be downloaded." }
+    val cleanUrl = videoUrl.trim()
+    val uri = runCatching { Uri.parse(cleanUrl) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase()
+    if (scheme != "https" && scheme != "http") return false
+    val fileName = sanitizeDownloadFileName(title)
+    val dm = runCatching {
+        context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+    }.getOrNull() ?: return false
 
-        val safeTitle = title
-            .replace(Regex("[^a-zA-Z0-9 _-]"), "")
-            .trim()
-            .replace(Regex("\\s+"), "_")
-            .take(48)
-            .ifBlank { "AutoTube_Video" }
-        val fileName = "${safeTitle}_${System.currentTimeMillis() % 10000}.mp4"
-
-        val request = DownloadManager.Request(uri)
-            .setTitle(title.ifBlank { "AutoTube Studio Video" })
-            .setDescription("Downloading rendered MP4 to Downloads")
+    fun buildBaseRequest(visibility: Int): DownloadManager.Request =
+        DownloadManager.Request(uri)
+            .setTitle(title.ifBlank { "Yashora Video" })
+            .setDescription("Downloading MP4 video")
             .setMimeType("video/mp4")
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setNotificationVisibility(visibility)
             .setAllowedOverMetered(true)
             .setAllowedOverRoaming(true)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
 
-        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        dm.enqueue(request)
-        true
-    }.getOrDefault(false)
+    val attempts = listOf(
+        {
+            buildBaseRequest(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+        },
+        {
+            buildBaseRequest(DownloadManager.Request.VISIBILITY_VISIBLE)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+        },
+        {
+            buildBaseRequest(DownloadManager.Request.VISIBILITY_VISIBLE)
+                .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+        }
+    )
+
+    for (attempt in attempts) {
+        val enqueued = runCatching { dm.enqueue(attempt()) }.isSuccess
+        if (enqueued) return true
+    }
+    return false
 }
 
 fun shareVideoLink(

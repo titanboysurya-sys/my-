@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -165,6 +166,12 @@ private fun AutoTubeStudioRoot(
     val projects by viewModel.projects.collectAsStateWithLifecycle()
     val jobs by viewModel.jobs.collectAsStateWithLifecycle()
     val credentials by viewModel.credentials.collectAsStateWithLifecycle()
+    val connectedProviders = remember(credentials) {
+        credentials
+            .filter { it.status == "connected" }
+            .map { it.provider.lowercase() }
+            .toSet()
+    }
     val channels by viewModel.youtubeChannels.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
 
@@ -494,6 +501,7 @@ private fun AutoTubeStudioRoot(
                                     uiState = uiState,
                                     voiceState = voiceState,
                                     channels = channels,
+                                    connectedProviders = connectedProviders,
                                     onLoadDetail = viewModel::loadProjectDetail,
                                     onSaveScript = viewModel::saveProjectScript,
                                     onRegenerateScript = viewModel::regenerateProjectScript,

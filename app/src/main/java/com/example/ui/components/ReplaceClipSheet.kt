@@ -89,16 +89,16 @@ private val REPLACE_MEDIA_TYPES = listOf(
     "image" to "Images"
 )
 
-private val REPLACE_PROVIDERS = listOf(
-    "all" to "All Sources",
-    "pexels" to "Pexels",
-    "pixabay" to "Pixabay",
-    "lexica" to "Lexica AI",
-    "civitai" to "Civitai AI",
-    "openverse" to "Openverse",
-    "wikimedia" to "Wikimedia",
-    "nasa" to "NASA"
-)
+private fun buildActiveReplaceProviders(connectedProviders: Set<String>): List<Pair<String, String>> {
+    val list = mutableListOf("all" to "All Active")
+    if ("pexels" in connectedProviders) list += ("pexels" to "Pexels")
+    if ("pixabay" in connectedProviders) list += ("pixabay" to "Pixabay")
+    // Free built-in zero-key visual sources always ready on backend
+    list += ("lexica" to "Lexica AI")
+    list += ("openverse" to "Openverse")
+    list += ("wikimedia" to "Wikimedia")
+    return list
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -107,6 +107,7 @@ fun ReplaceClipSheet(
     searchResults: SceneMediaSearchResponse?,
     isSearching: Boolean,
     isReplacing: Boolean,
+    connectedProviders: Set<String> = emptySet(),
     onSearch: (query: String, mediaType: String, provider: String) -> Unit,
     onReplace: (ReplaceSceneMediaRequest) -> Unit,
     onError: (String) -> Unit,
@@ -156,6 +157,9 @@ fun ReplaceClipSheet(
         }
     }
 
+    val activeProviders = remember(connectedProviders) {
+        buildActiveReplaceProviders(connectedProviders)
+    }
     val candidates = remember(searchResults, scene.id) {
         if (searchResults?.sceneId == scene.id) searchResults.candidates else emptyList()
     }
@@ -294,7 +298,70 @@ fun ReplaceClipSheet(
                 }
             }
 
-            // Media Type & Source Filter Chips
+            // Replace ONLY this scene from user's device (Photo or Video Clip)
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.small,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
+                    border = BorderStroke(1.dp, PipelineCyan.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                )
+                            },
+                            enabled = !busy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("replace_clip_gallery_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = PipelineCyan)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                if (isEncodingLocal) "Preparing Selected Media..."
+                                else "Replace Scene ${scene.sceneNumber} from Device (Photo / Video)",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto Re-Render After Swap", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = if (autoRerender)
+                                        "Replaces ONLY Scene ${scene.sceneNumber} and rebuilds MP4 keeping all other scenes unchanged"
+                                    else
+                                        "Swaps ONLY Scene ${scene.sceneNumber} so you can change more clips before rendering",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = autoRerender,
+                                onCheckedChange = { autoRerender = it },
+                                modifier = Modifier.testTag("replace_clip_auto_rerender_switch")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Media Type & Connected Source Filter Chips
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -317,7 +384,7 @@ fun ReplaceClipSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        REPLACE_PROVIDERS.forEach { (id, label) ->
+                        activeProviders.forEach { (id, label) ->
                             FilterChip(
                                 selected = selectedProvider == id,
                                 onClick = {
@@ -326,67 +393,6 @@ fun ReplaceClipSheet(
                                 },
                                 label = { Text(label) },
                                 modifier = Modifier.testTag("replace_provider_$id")
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Device Gallery Upload + Auto Re-Render Toggle
-            item {
-                Card(
-                    shape = MaterialTheme.shapes.small,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                )
-                            },
-                            enabled = !busy,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("replace_clip_gallery_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PhotoLibrary,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                if (isEncodingLocal) "Preparing Selected Media..."
-                                else "Pick Photo or Short Clip from Gallery"
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Auto Re-Render After Swap", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = if (autoRerender)
-                                        "Immediately rebuilds MP4 keeping all other clips & audio cached"
-                                    else
-                                        "Swaps clip only so you can replace multiple scenes first",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = autoRerender,
-                                onCheckedChange = { autoRerender = it },
-                                modifier = Modifier.testTag("replace_clip_auto_rerender_switch")
                             )
                         }
                     }
@@ -620,8 +626,8 @@ private fun encodePickedMediaForUpload(context: Context, uri: Uri): Result<Encod
     if (isVideo) {
         val raw = resolver.openInputStream(uri)?.use { it.readBytes() }
             ?: throw IllegalStateException("Could not open selected video clip.")
-        if (raw.size > 10 * 1024 * 1024) {
-            throw IllegalArgumentException("Selected video clip is larger than 10 MB. Pick a shorter clip or photo.")
+        if (raw.size > 11_500_000) {
+            throw IllegalArgumentException("Selected video clip exceeds 11.5 MB. Trim to a shorter clip or select a photo.")
         }
         EncodedLocalMedia(
             base64 = Base64.encodeToString(raw, Base64.NO_WRAP),

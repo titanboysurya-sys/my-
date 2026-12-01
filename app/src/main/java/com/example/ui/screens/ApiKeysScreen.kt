@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -310,12 +311,40 @@ private fun ProviderApiKeyCard(
     val context = LocalContext.current
     var keyInput by remember(spec.id) { mutableStateOf("") }
     var selectedGroqModel by remember(spec.id) { mutableStateOf(GROQ_MODEL_OPTIONS.first().first) }
+    var showRemoveConfirm by remember(spec.id) { mutableStateOf(false) }
     val status = if (isBusy) "validating" else (cached?.status ?: "not_connected")
     val docsUrl = cached?.docsUrl?.ifBlank { spec.defaultDocsUrl } ?: spec.defaultDocsUrl
     val currentConfig: Map<String, Any>? = if (spec.id == "groq") {
         mapOf("model" to selectedGroqModel)
     } else {
         null
+    }
+
+    if (showRemoveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRemoveConfirm = false },
+            title = { Text("Remove ${spec.displayName} Key?") },
+            text = {
+                Text("Are you sure you want to delete your saved ${spec.displayName} API key? You can add a new key anytime.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRemoveConfirm = false
+                        onRemove()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioErrorRed),
+                    modifier = Modifier.testTag("confirm_remove_key_${spec.id}")
+                ) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRemoveConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     Card(
@@ -442,7 +471,7 @@ private fun ProviderApiKeyCard(
 
                 if (!cached?.maskedKey.isNullOrBlank()) {
                     IconButton(
-                        onClick = onRemove,
+                        onClick = { showRemoveConfirm = true },
                         modifier = Modifier.testTag("remove_key_button_${spec.id}")
                     ) {
                         Icon(

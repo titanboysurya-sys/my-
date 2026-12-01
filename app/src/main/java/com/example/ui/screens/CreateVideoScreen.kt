@@ -45,7 +45,6 @@ import com.example.core.network.BulkCreateProjectsRequest
 import com.example.core.network.CreateProjectRequest
 import com.example.core.network.TopicResearchRequest
 import com.example.ui.components.BrandingAndMixerSection
-import com.example.ui.components.MediaSourceAndLinksSection
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.components.StudioTimePickerDialog
 import com.example.ui.components.SubtitleStyleSelectorSection
@@ -53,7 +52,6 @@ import com.example.ui.components.ViralProductionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
 import com.example.ui.components.defaultCountryForLanguage
-import com.example.ui.components.parseCustomMediaLinks
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.viewmodel.StudioUiState
 import com.example.ui.viewmodel.VoiceSettingsUiState
@@ -116,8 +114,6 @@ fun CreateVideoScreen(
     var subtitlesEnabled by rememberSaveable { mutableStateOf(true) }
     var selectedSubtitlePreset by rememberSaveable { mutableStateOf("mrbeast") }
     var selectedSubtitlePosition by rememberSaveable { mutableStateOf("bottom_safe") }
-    var mediaSourceMode by rememberSaveable { mutableStateOf("all") }
-    var customMediaLinksText by rememberSaveable { mutableStateOf("") }
     var editingPace by rememberSaveable { mutableStateOf("viral_fast") }
     var bgmMood by rememberSaveable { mutableStateOf("auto") }
     var sfxEnabled by rememberSaveable { mutableStateOf(true) }
@@ -125,7 +121,13 @@ fun CreateVideoScreen(
     var whisperSync by rememberSaveable { mutableStateOf(true) }
     var hookStyle by rememberSaveable { mutableStateOf("viral_retention") }
     var hookBannerEnabled by rememberSaveable { mutableStateOf(true) }
-    var watermarkText by rememberSaveable { mutableStateOf("") }
+    var watermarkEnabled by rememberSaveable { mutableStateOf(true) }
+    var watermarkText by rememberSaveable { mutableStateOf("Yashora Reel Generator") }
+    var watermarkPosition by rememberSaveable { mutableStateOf("top_right") }
+    var watermarkOpacity by rememberSaveable { mutableStateOf(0.92) }
+    var watermarkSize by rememberSaveable { mutableStateOf("medium") }
+    var outroBrandingEnabled by rememberSaveable { mutableStateOf(true) }
+    var outroBrandingText by rememberSaveable { mutableStateOf("Made by Yashora Reel Generator") }
     var subscribeCtaEnabled by rememberSaveable { mutableStateOf(false) }
     var characterBible by rememberSaveable { mutableStateOf("") }
     var narrationVolume by rememberSaveable { mutableStateOf(1.05) }
@@ -345,22 +347,6 @@ fun CreateVideoScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
-                MediaSourceAndLinksSection(
-                    mediaSourceMode = mediaSourceMode,
-                    customLinksText = customMediaLinksText,
-                    onModeChange = { mediaSourceMode = it },
-                    onCustomLinksChange = { customMediaLinksText = it },
-                    modifier = Modifier.padding(16.dp)
-                )
-            }
-        }
-
-        item {
-            Card(
-                shape = MaterialTheme.shapes.medium,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-            ) {
                 ViralProductionControlsSection(
                     editingPace = editingPace,
                     bgmMood = bgmMood,
@@ -403,6 +389,18 @@ fun CreateVideoScreen(
                     onMusicVolumeChange = { musicVolume = it },
                     onSfxVolumeChange = { sfxVolume = it },
                     onDuckingEnabledChange = { duckingEnabled = it },
+                    watermarkEnabled = watermarkEnabled,
+                    watermarkPosition = watermarkPosition,
+                    watermarkOpacity = watermarkOpacity,
+                    watermarkSize = watermarkSize,
+                    outroBrandingEnabled = outroBrandingEnabled,
+                    outroBrandingText = outroBrandingText,
+                    onWatermarkEnabledChange = { watermarkEnabled = it },
+                    onWatermarkPositionChange = { watermarkPosition = it },
+                    onWatermarkOpacityChange = { watermarkOpacity = it },
+                    onWatermarkSizeChange = { watermarkSize = it },
+                    onOutroBrandingEnabledChange = { outroBrandingEnabled = it },
+                    onOutroBrandingTextChange = { outroBrandingText = it },
                     modifier = Modifier.padding(16.dp)
                 )
             }
@@ -474,7 +472,7 @@ fun CreateVideoScreen(
                                 reviewBeforeUpload = reviewBeforeUpload,
                                 privacyStatus = privacyStatus,
                                 youtubeAccountId = if (autoUpload) selectedChannelId else null,
-                                mediaSourceMode = mediaSourceMode,
+                                mediaSourceMode = "all",
                                 editingPace = editingPace,
                                 bgmMood = bgmMood,
                                 sfxEnabled = sfxEnabled,
@@ -483,7 +481,13 @@ fun CreateVideoScreen(
                                 hookStyle = hookStyle,
                                 hookBannerEnabled = hookBannerEnabled,
                                 characterBible = characterBible.trim().takeIf { it.isNotBlank() },
-                                watermarkText = watermarkText.trim().takeIf { it.isNotBlank() },
+                                watermarkEnabled = watermarkEnabled,
+                                watermarkText = watermarkText.trim().ifBlank { "Yashora Reel Generator" },
+                                watermarkPosition = watermarkPosition,
+                                watermarkOpacity = watermarkOpacity,
+                                watermarkSize = watermarkSize,
+                                outroBrandingEnabled = outroBrandingEnabled,
+                                outroBrandingText = outroBrandingText.trim().ifBlank { "Made by Yashora Reel Generator" },
                                 subscribeCtaEnabled = subscribeCtaEnabled,
                                 narrationVolume = narrationVolume,
                                 musicVolume = musicVolume,
@@ -512,7 +516,6 @@ fun CreateVideoScreen(
                     } else {
                         topic.trim().ifBlank { "auto" }
                     }
-                    val customUrls = parseCustomMediaLinks(customMediaLinksText)
                     onGenerateVideo(
                         CreateProjectRequest(
                             title = if (effectiveTopic == "auto") "Auto $selectedNiche Video" else effectiveTopic.take(80),
@@ -539,8 +542,8 @@ fun CreateVideoScreen(
                             privacyStatus = if (schedulePublishLater) "private" else privacyStatus,
                             scheduledPublishTime = computedPublishAtIso,
                             youtubeAccountId = if (autoUpload) selectedChannelId else null,
-                            mediaSourceMode = mediaSourceMode,
-                            customMediaUrls = customUrls.takeIf { it.isNotEmpty() },
+                            mediaSourceMode = "all",
+                            customMediaUrls = null,
                             startImmediately = true,
                             editingPace = editingPace,
                             bgmMood = bgmMood,
@@ -550,7 +553,13 @@ fun CreateVideoScreen(
                             hookStyle = hookStyle,
                             hookBannerEnabled = hookBannerEnabled,
                             characterBible = characterBible.trim().takeIf { it.isNotBlank() },
-                            watermarkText = watermarkText.trim().takeIf { it.isNotBlank() },
+                            watermarkEnabled = watermarkEnabled,
+                            watermarkText = watermarkText.trim().ifBlank { "Yashora Reel Generator" },
+                            watermarkPosition = watermarkPosition,
+                            watermarkOpacity = watermarkOpacity,
+                            watermarkSize = watermarkSize,
+                            outroBrandingEnabled = outroBrandingEnabled,
+                            outroBrandingText = outroBrandingText.trim().ifBlank { "Made by Yashora Reel Generator" },
                             subscribeCtaEnabled = subscribeCtaEnabled,
                             narrationVolume = narrationVolume,
                             musicVolume = musicVolume,

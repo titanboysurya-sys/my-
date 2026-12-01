@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -34,8 +35,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +78,36 @@ fun YouTubeSettingsScreen(
     LifecycleResumeEffect(Unit) {
         onRefresh()
         onPauseOrDispose {}
+    }
+
+    var channelPendingDisconnect by remember { mutableStateOf<CachedYouTubeChannelEntity?>(null) }
+
+    channelPendingDisconnect?.let { target ->
+        AlertDialog(
+            onDismissRequest = { channelPendingDisconnect = null },
+            title = { Text("Disconnect YouTube Channel?") },
+            text = {
+                Text("Are you sure you want to disconnect \"${target.channelName}\"? Scheduled uploads to this channel will pause until reconnected.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val id = target.id
+                        channelPendingDisconnect = null
+                        onDisconnectYouTube(id)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioErrorRed),
+                    modifier = Modifier.testTag("confirm_disconnect_youtube_button")
+                ) {
+                    Text("Disconnect")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { channelPendingDisconnect = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     LazyColumn(
@@ -244,7 +280,7 @@ fun YouTubeSettingsScreen(
                                 }
                             }
                             OutlinedButton(
-                                onClick = { onDisconnectYouTube(channel.id) },
+                                onClick = { channelPendingDisconnect = channel },
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)

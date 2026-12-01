@@ -29,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,7 +37,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,10 +61,11 @@ import com.example.R
 import com.example.core.database.CachedProjectEntity
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioSectionHeader
-import com.example.ui.components.downloadVideoWithManager
+import com.example.ui.components.downloadVideoToDownloads
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.StudioAmber
+import kotlinx.coroutines.launch
 
 @Composable
 fun ProjectsScreen(
@@ -70,6 +76,8 @@ fun ProjectsScreen(
     onDownloadFeedback: (message: String, isError: Boolean) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var downloadingProjectId by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -222,34 +230,49 @@ fun ProjectsScreen(
                         }
 
                         if (hasVideo && project.videoUrl != null) {
+                            val isDownloadingThis = downloadingProjectId == project.id
                             IconButton(
                                 onClick = {
-                                    val ok = downloadVideoWithManager(
-                                        context = context,
-                                        videoUrl = project.videoUrl,
-                                        title = project.title
-                                    )
-                                    if (ok) {
-                                        onDownloadFeedback(
-                                            "Downloading \"${project.title}\" MP4 to Downloads...",
-                                            false
+                                    if (downloadingProjectId != null) return@IconButton
+                                    scope.launch {
+                                        downloadingProjectId = project.id
+                                        val result = downloadVideoToDownloads(
+                                            context = context,
+                                            videoUrl = project.videoUrl,
+                                            title = project.title
                                         )
-                                    } else {
-                                        onDownloadFeedback(
-                                            "Could not start MP4 download. Open the project to refresh the link.",
-                                            true
-                                        )
+                                        downloadingProjectId = null
+                                        result.onSuccess { savedName ->
+                                            onDownloadFeedback(
+                                                "Saved to Downloads/$savedName",
+                                                false
+                                            )
+                                        }.onFailure { err ->
+                                            onDownloadFeedback(
+                                                err.message ?: "Could not save MP4. Open the project to refresh the link.",
+                                                true
+                                            )
+                                        }
                                     }
                                 },
+                                enabled = downloadingProjectId == null,
                                 modifier = Modifier
                                     .size(48.dp)
                                     .testTag("project_quick_download_${project.id}")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Download,
-                                    contentDescription = "Download MP4 video",
-                                    tint = PipelineCyan
-                                )
+                                if (isDownloadingThis) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                        color = PipelineCyan
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = "Download MP4 video",
+                                        tint = PipelineCyan
+                                    )
+                                }
                             }
                         }
                     }

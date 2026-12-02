@@ -12,9 +12,13 @@ import { assertSafeExternalUrl, resolveConfinedPath } from '../src/security/urlG
 import { sanitizeErrorMessage } from '../src/config/env.js';
 import {
   FallbackAIProvider,
+  computeScenePlanTargets,
   enforceMicroBeatScenePacing,
+  generateSceneBreakdownWithAI,
   generateScriptWithAI,
+  groupBeatsIntoPlanningChunks,
   resolveLanguageMeta,
+  splitScriptIntoSemanticBeats,
   targetWordRangeForDuration,
   verifySceneVisualMatchesWithAI,
   type AIProviderClient,
@@ -36,6 +40,7 @@ import {
 import {
   defaultPreviewSampleText,
   resolveStudioVoiceProfile,
+  splitTextForTtsChunks,
   STUDIO_VOICE_CATALOG,
   wrapPcm16AsWav,
 } from '../src/services/voiceService.js';
@@ -1519,6 +1524,124 @@ test('Yashora Reel Generator PNG logo generator and 4-corner watermark + ending 
   assert.equal(topLeft.outroLayout.kickerText, 'MADE BY');
   assert.equal(topLeft.outroLayout.mainText, 'Yashora Reel Generator');
 });
+
+test('Long 1000-word (5-10 min) scripts chunk into full verbatim scenes with no 13-clip cap, no broken noun phrases, batched AI verification, and chunked TTS', async () => {
+  // 1. Verify noun phrases like "Imagine driving a school bus while a massive wildfire..." are NEVER torn mid-phrase
+  const trickyScript =
+    'Imagine driving a school bus while a massive wildfire surrounds the highway. Thick black smoke filled the air, and flames blocked every exit road. But Kevin refused to abandon the 22 frightened children inside the bus.';
+  const beats = splitScriptIntoSemanticBeats(trickyScript, 7, 10, 45);
+  assert.ok(beats.length >= 3, `Expected >= 3 clean semantic beats, got ${beats.length}`);
+  assert.equal(beats.join(' '), trickyScript, 'Joined beats must reproduce 100% of spoken narration verbatim');
+  assert.ok(
+    !beats.some((b) => /\ba school$/i.test(b) || /\ba massive$/i.test(b)),
+    `Beats must never tear noun phrases mid-modifier: ${JSON.stringify(beats)}`
+  );
+
+  // 2. Verify a ~1000-word (7+ minute) script produces proportionally many scenes (far beyond 13!) across multiple LLM chunks
+  const sampleParagraphs = [
+    'On a quiet morning in northern California, driver Kevin McKay started his yellow school bus route through the pine forest.',
+    'Suddenly a bright orange glow appeared on the distant mountain ridge as fierce winds pushed the deadly Camp Fire toward town.',
+    'Roads filled with panicked commuters while glowing embers rained down onto the asphalt highway and wooden fences.',
+    'Inside the crowded yellow bus, twenty-two terrified elementary school students pressed their faces against the smoky glass windows.',
+    'Kevin took off his own clean shirt, soaked it with bottled drinking water, and tore strips so every child could breathe safely.',
+    'Thick ash turned the afternoon sky pitch black as flames leaped directly across both lanes of the narrow evacuation route.',
+    'Traffic came to a complete standstill for nearly five agonizing hours while heat radiated through the steel doors of the bus.',
+    'Even after learning that his own family house had burned to the ground, Kevin kept his hands steady on the steering wheel.',
+    'He guided the bus carefully around fallen power lines and burning pine trees until emergency firefighters waved them through.',
+    'Every single child reunited safely with crying parents at the rescue shelter because one ordinary driver refused to give up.',
+  ];
+  // Repeat 5 times (~1,000+ words, ~7+ minutes of spoken voiceover)
+  const longScript = Array.from({ length: 5 }, (_, i) =>
+    sampleParagraphs.map((p) => p.replace('On a quiet morning', `Chapter ${i + 1}: On a quiet morning`)).join(' ')
+  ).join(' ');
+  const totalWordCount = longScript.split(/\s+/).filter(Boolean).length;
+  assert.ok(totalWordCount >= 950, `Expected >= 950 words, got ${totalWordCount}`);
+
+  const targets = computeScenePlanTargets(totalWordCount, 450, 'balanced');
+  assert.ok(targets.maxScenes >= 60, `Expected dynamic maxScenes >= 60 for 1000-word script, got ${targets.maxScenes}`);
+
+  const preBeats = splitScriptIntoSemanticBeats(longScript, targets.targetWordsPerBeat, targets.maxWordsPerBeat, targets.maxScenes);
+  const chunks = groupBeatsIntoPlanningChunks(preBeats, 14, 210);
+  assert.ok(chunks.length >= 4, `Expected >= 4 sequential planning chunks for 1000-word script, got ${chunks.length}`);
+  assert.ok(chunks[1].previousContext.length > 10, 'Later chunks must receive previousStoryContext for pronoun continuity');
+
+  let aiCalls = 0;
+  const mockChunkedAi: AIProviderClient = {
+    name: 'mock-gemini',
+    async generateJson<T>(_sys: string, userPrompt: string): Promise<T> {
+      aiCalls++;
+      const parsed = JSON.parse(userPrompt) as {
+        beats?: Array<{ beatNumber: number; spokenText: string }>;
+        scenes?: Array<{ sceneNumber: number }>;
+      };
+      if (Array.isArray(parsed.beats)) {
+        return {
+          scenes: parsed.beats.map((b) => ({
+            beatNumber: b.beatNumber,
+            visualDescription: `Literal scene for beat ${b.beatNumber}: ${b.spokenText.slice(0, 60)}`,
+            primaryKeyword: `wildfire school bus beat ${b.beatNumber}`,
+            alternativeKeywords: [`california wildfire rescue ${b.beatNumber}`, `evacuation smoke road ${b.beatNumber}`],
+            mediaTypePreference: 'video',
+            transition: 'slide_left',
+          })),
+        } as T;
+      }
+      // Batch verification path
+      return {
+        decisions: (parsed.scenes || []).map((s) => ({
+          sceneNumber: s.sceneNumber,
+          selectedIdx: 0,
+          confidence: 90,
+        })),
+      } as T;
+    },
+  };
+
+  const generatedScenes = await generateSceneBreakdownWithAI(mockChunkedAi, {
+    narrationText: longScript,
+    topic: 'Camp Fire School Bus Hero',
+    niche: 'Documentary',
+    language: 'en',
+    durationSeconds: 450,
+    format: '16:9',
+    editingPace: 'balanced',
+  });
+
+  assert.ok(
+    generatedScenes.length >= 45,
+    `Expected >= 45 scenes for 1000-word script (never capped at 13!), got ${generatedScenes.length}`
+  );
+  assert.ok(aiCalls >= 4, `Expected chunked LLM calls >= 4, got ${aiCalls}`);
+  assert.equal(
+    generatedScenes.map((s) => s.narration).join(' '),
+    longScript,
+    'Chunked scene breakdown must preserve 100% of every spoken word in exact order'
+  );
+
+  // 3. Verify batched visual verification chunks 32 scenes into 3 calls (14 + 14 + 4) instead of overflowing 1 giant call
+  const callsBeforeVerify = aiCalls;
+  const verifyMap = await verifySceneVisualMatchesWithAI(mockChunkedAi, {
+    topic: 'Camp Fire School Bus Hero',
+    niche: 'Documentary',
+    isCartoon: false,
+    scenes: Array.from({ length: 32 }, (_, idx) => ({
+      sceneNumber: idx + 1,
+      narration: `Spoken beat ${idx + 1}`,
+      visualDescription: `Visual ${idx + 1}`,
+      primaryKeyword: `school bus fire ${idx + 1}`,
+      candidates: [{ idx: 0, mediaType: 'video', provider: 'pexels', description: 'yellow school bus wildfire', lexicalScore: 0.85 }],
+    })),
+  });
+  assert.equal(verifyMap.size, 32, 'Every scene in a 32-scene video must receive a verification decision');
+  assert.equal(aiCalls - callsBeforeVerify, 3, '32 scenes must be verified in 3 batches (14+14+4)');
+
+  // 4. Verify TTS text chunker splits long scripts cleanly at sentence boundaries without losing a single sentence
+  const ttsChunks = splitTextForTtsChunks(longScript, 1600);
+  assert.ok(ttsChunks.length >= 4, `Expected >= 4 TTS chunks for long script, got ${ttsChunks.length}`);
+  assert.ok(ttsChunks.every((c) => c.length <= 1600), 'Every TTS chunk must stay within the 1600-char safety budget');
+  assert.equal(ttsChunks.join(' '), longScript, 'Joined TTS chunks must preserve 100% of narration');
+});
+
 
 
 

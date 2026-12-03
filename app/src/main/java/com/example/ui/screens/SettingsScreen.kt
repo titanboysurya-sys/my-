@@ -35,6 +35,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.datastore.StudioAppSettings
 import com.example.core.security.AuthSession
 import com.example.ui.components.StudioSectionHeader
+import com.example.ui.components.VideoWatermarkQuickToggleRow
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.StudioErrorRed
@@ -75,6 +77,7 @@ fun SettingsScreen(
     onUpdateTheme: (Boolean) -> Unit,
     onUpdateDefaults: (language: String, format: String, quality: String) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
+    onToggleWatermark: (Boolean) -> Unit = {},
     onClearCache: () -> Unit,
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit
@@ -222,6 +225,14 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text("Studio Preferences", style = MaterialTheme.typography.titleMedium)
+
+                    VideoWatermarkQuickToggleRow(
+                        enabled = settings.watermarkEnabled,
+                        onCheckedChange = onToggleWatermark,
+                        switchTestTag = "settings_watermark_switch"
+                    )
+
+                    HorizontalDivider()
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

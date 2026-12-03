@@ -361,6 +361,9 @@ private fun AutoTubeStudioRoot(
                                     },
                                     onStopVoicePreview = voiceSettingsViewModel::stopPreview,
                                     onOpenVoiceStudio = { navController.navigate(StudioRoutes.VOICE_SETTINGS) },
+                                    onToggleDefaultWatermark = { enabled ->
+                                        viewModel.updateAppPreferences(watermarkEnabled = enabled)
+                                    },
                                     onGenerateVideo = viewModel::createProjectAndGenerate,
                                     onGenerateBulkSeries = viewModel::createBulkProjects
                                 )
@@ -369,6 +372,7 @@ private fun AutoTubeStudioRoot(
                             composable(StudioRoutes.AUTOMATION) {
                                 AutomationScreen(
                                     uiState = uiState,
+                                    settings = settings,
                                     voiceState = voiceState,
                                     channels = channels,
                                     onPreviewVoice = { vid, prov, lang, spd ->
@@ -425,6 +429,9 @@ private fun AutoTubeStudioRoot(
                                     },
                                     onToggleNotifications = { enabled ->
                                         viewModel.updateAppPreferences(notificationsEnabled = enabled)
+                                    },
+                                    onToggleWatermark = { enabled ->
+                                        viewModel.updateAppPreferences(watermarkEnabled = enabled)
                                     },
                                     onClearCache = viewModel::clearLocalCache,
                                     onSignOut = viewModel::signOut,

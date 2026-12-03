@@ -48,6 +48,7 @@ import com.example.ui.components.BrandingAndMixerSection
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.components.StudioTimePickerDialog
 import com.example.ui.components.SubtitleStyleSelectorSection
+import com.example.ui.components.VideoWatermarkQuickToggleRow
 import com.example.ui.components.ViralProductionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
@@ -93,6 +94,7 @@ fun CreateVideoScreen(
     onPreviewVoice: (voiceId: String, provider: String, language: String, speed: Double) -> Unit,
     onStopVoicePreview: () -> Unit,
     onOpenVoiceStudio: () -> Unit,
+    onToggleDefaultWatermark: (Boolean) -> Unit = {},
     onGenerateVideo: (CreateProjectRequest) -> Unit,
     onGenerateBulkSeries: (BulkCreateProjectsRequest) -> Unit = {}
 ) {
@@ -121,13 +123,17 @@ fun CreateVideoScreen(
     var whisperSync by rememberSaveable { mutableStateOf(true) }
     var hookStyle by rememberSaveable { mutableStateOf("viral_retention") }
     var hookBannerEnabled by rememberSaveable { mutableStateOf(true) }
-    var watermarkEnabled by rememberSaveable { mutableStateOf(true) }
+    var watermarkEnabled by rememberSaveable { mutableStateOf(settings.watermarkEnabled) }
     var watermarkText by rememberSaveable { mutableStateOf("Yashora Reel Generator") }
     var watermarkPosition by rememberSaveable { mutableStateOf("top_right") }
     var watermarkOpacity by rememberSaveable { mutableStateOf(0.92) }
     var watermarkSize by rememberSaveable { mutableStateOf("medium") }
-    var outroBrandingEnabled by rememberSaveable { mutableStateOf(true) }
+    var outroBrandingEnabled by rememberSaveable { mutableStateOf(settings.watermarkEnabled) }
     var outroBrandingText by rememberSaveable { mutableStateOf("Made by Yashora Reel Generator") }
+    LaunchedEffect(settings.watermarkEnabled) {
+        watermarkEnabled = settings.watermarkEnabled
+        outroBrandingEnabled = settings.watermarkEnabled
+    }
     var subscribeCtaEnabled by rememberSaveable { mutableStateOf(false) }
     var characterBible by rememberSaveable { mutableStateOf("") }
     var narrationVolume by rememberSaveable { mutableStateOf(1.05) }
@@ -395,7 +401,10 @@ fun CreateVideoScreen(
                     watermarkSize = watermarkSize,
                     outroBrandingEnabled = outroBrandingEnabled,
                     outroBrandingText = outroBrandingText,
-                    onWatermarkEnabledChange = { watermarkEnabled = it },
+                    onWatermarkEnabledChange = { enabled ->
+                        watermarkEnabled = enabled
+                        onToggleDefaultWatermark(enabled)
+                    },
                     onWatermarkPositionChange = { watermarkPosition = it },
                     onWatermarkOpacityChange = { watermarkOpacity = it },
                     onWatermarkSizeChange = { watermarkSize = it },
@@ -428,6 +437,25 @@ fun CreateVideoScreen(
                 onPickTime = { showTimePicker = true },
                 onPrivacyChange = { privacyStatus = it }
             )
+        }
+
+        item {
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                VideoWatermarkQuickToggleRow(
+                    enabled = watermarkEnabled,
+                    onCheckedChange = { enabled ->
+                        watermarkEnabled = enabled
+                        outroBrandingEnabled = enabled
+                        onToggleDefaultWatermark(enabled)
+                    },
+                    switchTestTag = "create_video_watermark_quick_switch",
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                )
+            }
         }
 
         item {

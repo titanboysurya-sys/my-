@@ -305,6 +305,17 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
         continue;
       }
 
+      const { data: userProfile } = await supabase
+        .from('profiles')
+        .select('preferences')
+        .eq('user_id', schedule.user_id)
+        .maybeSingle();
+      const profilePrefs = (userProfile?.preferences || {}) as Record<string, unknown>;
+      const userWatermarkEnabled =
+        prefs.watermark_enabled !== undefined
+          ? prefs.watermark_enabled !== false
+          : profilePrefs.watermark_enabled !== false;
+
       const channelSchedules = extractChannelSchedules(prefs);
 
       // Multi-channel independent Autopilot mode
@@ -388,6 +399,8 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
                 whisper_sync: cs.whisperSync !== undefined ? Boolean(cs.whisperSync) : prefs.whisper_sync !== false,
                 hook_style: String(cs.hookStyle || prefs.hook_style || 'viral_retention'),
                 hook_banner: cs.hookBannerEnabled !== undefined ? Boolean(cs.hookBannerEnabled) : prefs.hook_banner !== false,
+                watermark_enabled: userWatermarkEnabled,
+                outro_branding_enabled: userWatermarkEnabled,
               },
               status: 'queued',
             })
@@ -495,6 +508,8 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
             whisper_sync: prefs.whisper_sync !== false,
             hook_style: String(prefs.hook_style || 'viral_retention'),
             hook_banner: prefs.hook_banner !== false,
+            watermark_enabled: userWatermarkEnabled,
+            outro_branding_enabled: userWatermarkEnabled,
           },
           status: 'queued',
         })

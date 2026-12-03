@@ -27,6 +27,7 @@ data class StudioAppSettings(
     val defaultQuality: String = "1080p",
     val defaultFormat: String = "9:16",
     val notificationsEnabled: Boolean = true,
+    val watermarkEnabled: Boolean = true,
     val preferredScriptProvider: String = "gemini",
     val preferredResearchProvider: String = "gemini",
     val preferredVoiceProvider: String = "gemini_tts",
@@ -99,6 +100,7 @@ class StudioPreferencesStore(private val context: Context) {
             defaultQuality = prefs[KEY_QUALITY] ?: "1080p",
             defaultFormat = prefs[KEY_FORMAT] ?: "9:16",
             notificationsEnabled = prefs[KEY_NOTIFICATIONS] ?: true,
+            watermarkEnabled = prefs[KEY_WATERMARK_ENABLED] ?: true,
             preferredScriptProvider = prefs[KEY_SCRIPT_PROVIDER] ?: "gemini",
             preferredResearchProvider = prefs[KEY_RESEARCH_PROVIDER] ?: "gemini",
             preferredVoiceProvider = prefs[KEY_VOICE_PROVIDER] ?: "gemini_tts",
@@ -132,7 +134,8 @@ class StudioPreferencesStore(private val context: Context) {
         language: String? = null,
         defaultQuality: String? = null,
         defaultFormat: String? = null,
-        notificationsEnabled: Boolean? = null
+        notificationsEnabled: Boolean? = null,
+        watermarkEnabled: Boolean? = null
     ) {
         context.studioDataStore.edit { prefs ->
             darkTheme?.let { prefs[KEY_DARK_THEME] = it }
@@ -140,6 +143,7 @@ class StudioPreferencesStore(private val context: Context) {
             defaultQuality?.let { prefs[KEY_QUALITY] = it }
             defaultFormat?.let { prefs[KEY_FORMAT] = it }
             notificationsEnabled?.let { prefs[KEY_NOTIFICATIONS] = it }
+            watermarkEnabled?.let { prefs[KEY_WATERMARK_ENABLED] = it }
         }
     }
 
@@ -185,6 +189,7 @@ class StudioPreferencesStore(private val context: Context) {
         private val KEY_QUALITY = stringPreferencesKey("default_quality")
         private val KEY_FORMAT = stringPreferencesKey("default_format")
         private val KEY_NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
+        private val KEY_WATERMARK_ENABLED = booleanPreferencesKey("watermark_enabled")
         private val KEY_SCRIPT_PROVIDER = stringPreferencesKey("pref_script_provider")
         private val KEY_RESEARCH_PROVIDER = stringPreferencesKey("pref_research_provider")
         private val KEY_VOICE_PROVIDER = stringPreferencesKey("pref_voice_provider")

@@ -1,9 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +34,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,11 +47,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.StudioAmber
 import kotlin.math.roundToInt
@@ -154,6 +159,85 @@ fun YashoraBrandLogoCanvas(
     }
 }
 
+/**
+ * Prominent, reusable ON/OFF toggle row for Video Watermark used in Settings and Create Video.
+ */
+@Composable
+fun VideoWatermarkQuickToggleRow(
+    enabled: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    switchTestTag: String,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onCheckedChange(!enabled) }
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            YashoraBrandLogoCanvas(size = 32.dp)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.watermark_toggle_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (enabled) {
+                            PipelineCyan.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (enabled) PipelineCyan.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
+                        )
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (enabled) R.string.watermark_status_on else R.string.watermark_status_off
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (enabled) PipelineCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(
+                        if (enabled) R.string.watermark_toggle_on_subtitle else R.string.watermark_toggle_off_subtitle
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Switch(
+            checked = enabled,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag(switchTestTag)
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BrandingAndMixerSection(
@@ -193,21 +277,14 @@ fun BrandingAndMixerSection(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // 1. Yashora Branded Corner Watermark & Ending Outro
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            YashoraBrandLogoCanvas(size = 30.dp)
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Yashora Watermark & Outro",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    text = "Corner logo badge & ending brand credit burned crisply on every video",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
+        VideoWatermarkQuickToggleRow(
+            enabled = watermarkEnabled,
+            onCheckedChange = { enabled ->
+                onWatermarkEnabledChange(enabled)
+                onOutroBrandingEnabledChange(enabled)
+            },
+            switchTestTag = "branding_watermark_enabled_switch"
+        )
 
         // Live Video Frame Preview showing exact corner placement & ending outro look
         BrandWatermarkLivePreview(
@@ -220,73 +297,55 @@ fun BrandingAndMixerSection(
             outroText = displayOutroText
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Corner Logo Watermark", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = "Shows Yashora logo + title cleanly in your selected corner",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+        AnimatedVisibility(visible = watermarkEnabled) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = watermarkText,
+                    onValueChange = { if (it.length <= 42) onWatermarkTextChange(it) },
+                    label = { Text("Corner Watermark Title") },
+                    placeholder = { Text("Yashora Reel Generator") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("branding_watermark_input")
+                )
+
+                Text("Corner Placement", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    WATERMARK_POSITIONS.forEach { (id, label) ->
+                        FilterChip(
+                            selected = watermarkPosition == id,
+                            onClick = { onWatermarkPositionChange(id) },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("watermark_pos_$id")
+                        )
+                    }
+                }
+
+                Text("Badge Size", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WATERMARK_SIZES.forEach { (id, label) ->
+                        FilterChip(
+                            selected = watermarkSize == id,
+                            onClick = { onWatermarkSizeChange(id) },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("watermark_size_$id")
+                        )
+                    }
+                }
+
+                MixerSliderRow(
+                    label = "Watermark Visibility",
+                    percentText = "${(watermarkOpacity * 100).roundToInt()}%",
+                    value = watermarkOpacity.toFloat().coerceIn(0.35f, 1.0f),
+                    valueRange = 0.35f..1.0f,
+                    onValueChange = { onWatermarkOpacityChange(((it * 20).roundToInt() / 20.0)) },
+                    testTag = "watermark_opacity_slider"
                 )
             }
-            Switch(
-                checked = watermarkEnabled,
-                onCheckedChange = onWatermarkEnabledChange,
-                modifier = Modifier.testTag("branding_watermark_enabled_switch")
-            )
-        }
-
-        if (watermarkEnabled) {
-            OutlinedTextField(
-                value = watermarkText,
-                onValueChange = { if (it.length <= 42) onWatermarkTextChange(it) },
-                label = { Text("Corner Watermark Title") },
-                placeholder = { Text("Yashora Reel Generator") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("branding_watermark_input")
-            )
-
-            Text("Corner Placement", style = MaterialTheme.typography.labelLarge)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                WATERMARK_POSITIONS.forEach { (id, label) ->
-                    FilterChip(
-                        selected = watermarkPosition == id,
-                        onClick = { onWatermarkPositionChange(id) },
-                        label = { Text(label) },
-                        modifier = Modifier.testTag("watermark_pos_$id")
-                    )
-                }
-            }
-
-            Text("Badge Size", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                WATERMARK_SIZES.forEach { (id, label) ->
-                    FilterChip(
-                        selected = watermarkSize == id,
-                        onClick = { onWatermarkSizeChange(id) },
-                        label = { Text(label) },
-                        modifier = Modifier.testTag("watermark_size_$id")
-                    )
-                }
-            }
-
-            MixerSliderRow(
-                label = "Watermark Visibility",
-                percentText = "${(watermarkOpacity * 100).roundToInt()}%",
-                value = watermarkOpacity.toFloat().coerceIn(0.35f, 1.0f),
-                valueRange = 0.35f..1.0f,
-                onValueChange = { onWatermarkOpacityChange(((it * 20).roundToInt() / 20.0)) },
-                testTag = "watermark_opacity_slider"
-            )
         }
 
         HorizontalDivider()

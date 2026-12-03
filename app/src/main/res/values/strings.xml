@@ -7,4 +7,9 @@
     <string name="cd_refresh">Refresh studio data</string>
     <string name="cd_settings">Open settings</string>
     <string name="cd_notifications">Notifications</string>
+    <string name="watermark_toggle_title">Video Watermark</string>
+    <string name="watermark_toggle_on_subtitle">ON • Automatically applies Yashora watermark to every video</string>
+    <string name="watermark_toggle_off_subtitle">OFF • Clean videos with no watermark</string>
+    <string name="watermark_status_on">ON</string>
+    <string name="watermark_status_off">OFF</string>
 </resources>

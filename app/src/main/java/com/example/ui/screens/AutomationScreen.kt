@@ -39,6 +39,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.core.database.CachedYouTubeChannelEntity
+import com.example.core.datastore.StudioAppSettings
 import com.example.core.network.CreateProjectRequest
 import com.example.core.network.UpdateScheduleRequest
 import com.example.ui.components.COMMON_TIMEZONES
@@ -183,6 +185,7 @@ private fun ChannelAutopilotProfile.toWireMap(): Map<String, Any> = mapOf(
 @Composable
 fun AutomationScreen(
     uiState: StudioUiState,
+    settings: StudioAppSettings = StudioAppSettings(),
     voiceState: VoiceSettingsUiState = VoiceSettingsUiState(),
     channels: List<CachedYouTubeChannelEntity> = emptyList(),
     onPreviewVoice: (voiceId: String, provider: String, language: String, speed: Double) -> Unit = { _, _, _, _ -> },
@@ -201,156 +204,11 @@ fun AutomationScreen(
         mutableStateOf(channels.firstOrNull { it.isDefault }?.id ?: channels.firstOrNull()?.id)
     }
 
-    // Active form state (bound to selected channel when channels exist, or master schedule otherwise)
     val selectedChannel = channels.firstOrNull { it.id == selectedChannelId }
     val activeSavedChannel = selectedChannelId?.let { savedChannelMap[it] }
 
-    var channelEnabled by remember(existing, selectedChannelId) {
-        mutableStateOf(activeSavedChannel?.enabled ?: true)
-    }
-    var niche by remember(existing, selectedChannelId) {
-        mutableStateOf(activeSavedChannel?.niche ?: existing?.niche ?: "Facts")
-    }
-    var language by remember(existing, selectedChannelId) {
-        mutableStateOf(activeSavedChannel?.language ?: existing?.language ?: "hi")
-    }
-    var audienceCountry by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.audienceCountry
-                ?: existing?.audienceCountry
-                ?: defaultCountryForLanguage(language)
-        )
-    }
-    var format by remember(existing, selectedChannelId) {
-        mutableStateOf(activeSavedChannel?.videoFormat ?: existing?.videoFormat ?: "9:16")
-    }
-    var durationSeconds by remember(existing, selectedChannelId) {
-        mutableIntStateOf(activeSavedChannel?.durationSeconds ?: existing?.durationSeconds ?: 60)
-    }
-    var publishingTimes by remember(existing, selectedChannelId) {
-        val raw = activeSavedChannel?.publishingTimes
-            ?: existing?.publishingTimes?.takeIf { it.isNotEmpty() }
-            ?: listOf("18:00")
-        mutableStateOf(raw)
-    }
-    var selectedDays by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.daysOfWeek
-                ?: (existing?.daysOfWeek ?: listOf("mon", "tue", "wed", "thu", "fri", "sat", "sun")).toSet()
-        )
-    }
-    var timezone by remember(existing, selectedChannelId) {
-        val defaultTz = TimeZone.getDefault().id
-        val loadedTz = activeSavedChannel?.timezone ?: existing?.timezone
-        mutableStateOf(
-            if (loadedTz.isNullOrBlank() || loadedTz == "UTC") defaultTz else loadedTz
-        )
-    }
-    var preferredTopics by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.preferredTopics
-                ?: (existingPrefs["topic_preferences"] as? List<*>)?.joinToString(", ")
-                ?: ""
-        )
-    }
-    var avoidedTopics by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.avoidedTopics
-                ?: (existingPrefs["avoided_topics"] as? List<*>)?.joinToString(", ")
-                ?: ""
-        )
-    }
-    var voiceProvider by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.voiceProvider
-                ?: existingPrefs["voice_provider"]?.toString()
-                ?: "gemini_tts"
-        )
-    }
-    var voiceId by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.voiceId
-                ?: existingPrefs["voice_id"]?.toString()
-                ?: "Charon"
-        )
-    }
-    var subtitleStyle by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.subtitleStyle
-                ?: existingPrefs["subtitle_style"]?.toString()?.let { raw ->
-                    when (raw.lowercase()) {
-                        "bold_shorts" -> "mrbeast"
-                        "classic_clean", "minimal" -> "classic"
-                        else -> raw
-                    }
-                }
-                ?: "mrbeast"
-        )
-    }
-    var uploadPrivacy by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.uploadPrivacy
-                ?: existingPrefs["upload_privacy"]?.toString()
-                ?: "private"
-        )
-    }
-    var autoPublish by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.autoPublish
-                ?: (existingPrefs["auto_publish"] as? Boolean ?: true)
-        )
-    }
-    var editingPace by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.editingPace
-                ?: existingPrefs["editing_pace"]?.toString()?.ifBlank { "viral_fast" }
-                ?: "viral_fast"
-        )
-    }
-    var bgmMood by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.bgmMood
-                ?: existingPrefs["bgm_mood"]?.toString()?.ifBlank { "auto" }
-                ?: "auto"
-        )
-    }
-    var sfxEnabled by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.sfxEnabled
-                ?: (existingPrefs["sfx_enabled"] as? Boolean ?: true)
-        )
-    }
-    var colorGrade by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.colorGrade
-                ?: existingPrefs["color_grade"]?.toString()?.ifBlank { "vibrant" }
-                ?: "vibrant"
-        )
-    }
-    var whisperSync by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.whisperSync
-                ?: (existingPrefs["whisper_sync"] as? Boolean ?: true)
-        )
-    }
-    var hookStyle by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.hookStyle
-                ?: existingPrefs["hook_style"]?.toString()?.ifBlank { "viral_retention" }
-                ?: "viral_retention"
-        )
-    }
-    var hookBannerEnabled by remember(existing, selectedChannelId) {
-        mutableStateOf(
-            activeSavedChannel?.hookBannerEnabled
-                ?: (existingPrefs["hook_banner"] as? Boolean ?: true)
-        )
-    }
-    var maxConcurrentJobs by remember(existing) {
-        mutableIntStateOf((existingPrefs["max_concurrent_jobs"] as? Number)?.toInt() ?: 1)
-    }
-    var maxRetries by remember(existing) {
-        mutableIntStateOf((existingPrefs["max_retries"] as? Number)?.toInt() ?: 3)
+    val form = remember(existing, selectedChannelId) {
+        buildAutomationFormState(existing, existingPrefs, activeSavedChannel)
     }
 
     LaunchedEffect(channels) {
@@ -363,7 +221,7 @@ fun AutomationScreen(
     var timePickerEditIndex by remember { mutableStateOf<Int?>(null) }
 
     timePickerEditIndex?.let { editIdx ->
-        val existingSlot = if (editIdx in publishingTimes.indices) publishingTimes[editIdx] else "18:00"
+        val existingSlot = if (editIdx in form.publishingTimes.indices) form.publishingTimes[editIdx] else "18:00"
         val parts = existingSlot.split(":")
         val initH = parts.getOrNull(0)?.toIntOrNull() ?: 18
         val initM = parts.getOrNull(1)?.toIntOrNull() ?: 0
@@ -375,10 +233,10 @@ fun AutomationScreen(
             onDismiss = { timePickerEditIndex = null },
             onConfirm = { h, m ->
                 val formatted = formatHourMinute24(h, m)
-                publishingTimes = if (editIdx in publishingTimes.indices) {
-                    publishingTimes.toMutableList().apply { this[editIdx] = formatted }.distinct().sorted()
+                form.publishingTimes = if (editIdx in form.publishingTimes.indices) {
+                    form.publishingTimes.toMutableList().apply { this[editIdx] = formatted }.distinct().sorted()
                 } else {
-                    (publishingTimes + formatted).distinct().sorted().take(4)
+                    (form.publishingTimes + formatted).distinct().sorted().take(4)
                 }
                 timePickerEditIndex = null
             }
@@ -387,7 +245,7 @@ fun AutomationScreen(
 
     val nextRunDisplay = formatIsoToLocalDisplay(
         iso = activeSavedChannel?.nextRunAt ?: uiState.nextScheduledRun,
-        targetTimeZoneId = timezone
+        targetTimeZoneId = form.timezone
     )
 
     LazyColumn(
@@ -460,30 +318,32 @@ fun AutomationScreen(
                         onClick = {
                             onGenerateNow(
                                 CreateProjectRequest(
-                                    title = selectedChannel?.let { "Auto $niche (${it.channelName})" }
-                                        ?: "Auto $niche Video",
+                                    title = selectedChannel?.let { "Auto ${form.niche} (${it.channelName})" }
+                                        ?: "Auto ${form.niche} Video",
                                     topic = "auto",
-                                    niche = niche,
-                                    language = language,
-                                    audienceCountry = audienceCountry,
-                                    format = format,
-                                    durationSeconds = durationSeconds,
+                                    niche = form.niche,
+                                    language = form.language,
+                                    audienceCountry = form.audienceCountry,
+                                    format = form.format,
+                                    durationSeconds = form.durationSeconds,
                                     autoProduce = true,
-                                    voiceProvider = voiceProvider,
-                                    voiceId = voiceId,
-                                    subtitlePreset = subtitleStyle,
-                                    autoUpload = autoPublish,
-                                    reviewBeforeUpload = !autoPublish,
-                                    privacyStatus = uploadPrivacy,
-                                    youtubeAccountId = if (autoPublish) selectedChannelId else null,
+                                    voiceProvider = form.voiceProvider,
+                                    voiceId = form.voiceId,
+                                    subtitlePreset = form.subtitleStyle,
+                                    autoUpload = form.autoPublish,
+                                    reviewBeforeUpload = !form.autoPublish,
+                                    privacyStatus = form.uploadPrivacy,
+                                    youtubeAccountId = if (form.autoPublish) selectedChannelId else null,
                                     startImmediately = true,
-                                    editingPace = editingPace,
-                                    bgmMood = bgmMood,
-                                    sfxEnabled = sfxEnabled,
-                                    colorGrade = colorGrade,
-                                    whisperSync = whisperSync,
-                                    hookStyle = hookStyle,
-                                    hookBannerEnabled = hookBannerEnabled
+                                    editingPace = form.editingPace,
+                                    bgmMood = form.bgmMood,
+                                    sfxEnabled = form.sfxEnabled,
+                                    colorGrade = form.colorGrade,
+                                    whisperSync = form.whisperSync,
+                                    hookStyle = form.hookStyle,
+                                    hookBannerEnabled = form.hookBannerEnabled,
+                                    watermarkEnabled = settings.watermarkEnabled,
+                                    outroBrandingEnabled = settings.watermarkEnabled
                                 )
                             )
                         },
@@ -562,7 +422,7 @@ fun AutomationScreen(
                                         style = MaterialTheme.typography.titleSmall
                                     )
                                     Text(
-                                        text = if (channelEnabled)
+                                        text = if (form.channelEnabled)
                                             "Active — generates unique videos exclusively for ${ch.channelName}"
                                         else
                                             "Paused for this channel",
@@ -571,8 +431,8 @@ fun AutomationScreen(
                                     )
                                 }
                                 Switch(
-                                    checked = channelEnabled,
-                                    onCheckedChange = { channelEnabled = it },
+                                    checked = form.channelEnabled,
+                                    onCheckedChange = { form.channelEnabled = it },
                                     modifier = Modifier.testTag("automation_channel_enabled_switch")
                                 )
                             }
@@ -605,8 +465,8 @@ fun AutomationScreen(
                     ) {
                         ALL_STUDIO_NICHES.forEach { n ->
                             FilterChip(
-                                selected = niche == n,
-                                onClick = { niche = n },
+                                selected = form.niche == n,
+                                onClick = { form.niche = n },
                                 label = { Text(n) }
                             )
                         }
@@ -619,10 +479,10 @@ fun AutomationScreen(
                     ) {
                         STUDIO_LANGUAGES.forEach { (code, label) ->
                             FilterChip(
-                                selected = language == code,
+                                selected = form.language == code,
                                 onClick = {
-                                    language = code
-                                    audienceCountry = defaultCountryForLanguage(code)
+                                    form.language = code
+                                    form.audienceCountry = defaultCountryForLanguage(code)
                                 },
                                 label = { Text(label) },
                                 modifier = Modifier.testTag("automation_lang_$code")
@@ -633,8 +493,8 @@ fun AutomationScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("9:16" to "9:16 Shorts", "16:9" to "16:9 Wide", "1:1" to "1:1 Square").forEach { (f, label) ->
                             FilterChip(
-                                selected = format == f,
-                                onClick = { format = f },
+                                selected = form.format == f,
+                                onClick = { form.format = f },
                                 label = { Text(label) }
                             )
                         }
@@ -643,8 +503,8 @@ fun AutomationScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(30 to "30s", 60 to "60s", 180 to "3m", 300 to "5m").forEach { (sec, label) ->
                             FilterChip(
-                                selected = durationSeconds == sec,
-                                onClick = { durationSeconds = sec },
+                                selected = form.durationSeconds == sec,
+                                onClick = { form.durationSeconds = sec },
                                 label = { Text(label) }
                             )
                         }
@@ -667,7 +527,7 @@ fun AutomationScreen(
                     Text("Daily Publishing Time & Timezone", style = MaterialTheme.typography.titleMedium)
 
                     Text(
-                        text = "Tap a time to change it, or add up to 4 daily publishing slots (${publishingTimes.size}/day):",
+                        text = "Tap a time to change it, or add up to 4 daily publishing slots (${form.publishingTimes.size}/day):",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -676,7 +536,7 @@ fun AutomationScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        publishingTimes.forEachIndexed { idx, hhmm ->
+                        form.publishingTimes.forEachIndexed { idx, hhmm ->
                             InputChip(
                                 selected = true,
                                 onClick = { timePickerEditIndex = idx },
@@ -687,7 +547,7 @@ fun AutomationScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                 },
-                                trailingIcon = if (publishingTimes.size > 1) {
+                                trailingIcon = if (form.publishingTimes.size > 1) {
                                     {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
@@ -695,7 +555,7 @@ fun AutomationScreen(
                                             modifier = Modifier
                                                 .size(18.dp)
                                                 .clickable {
-                                                    publishingTimes = publishingTimes.filterIndexed { i, _ -> i != idx }
+                                                    form.publishingTimes = form.publishingTimes.filterIndexed { i, _ -> i != idx }
                                                 }
                                         )
                                     }
@@ -705,7 +565,7 @@ fun AutomationScreen(
                             )
                         }
 
-                        if (publishingTimes.size < 4) {
+                        if (form.publishingTimes.size < 4) {
                             OutlinedButton(
                                 onClick = { timePickerEditIndex = -1 },
                                 modifier = Modifier
@@ -720,18 +580,18 @@ fun AutomationScreen(
                         }
                     }
 
-                    if (publishingTimes.size > 1) {
+                    if (form.publishingTimes.size > 1) {
                         Text(
                             text = "Tip: Tap a chip to edit its clock time; tap Reset to 1 slot if you want only 1 video/day.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedButton(
-                            onClick = { publishingTimes = listOf(publishingTimes.first()) },
+                            onClick = { form.publishingTimes = listOf(form.publishingTimes.first()) },
                             modifier = Modifier.height(36.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
                         ) {
-                            Text("Keep Only 1 Slot (${format24hTo12hDisplay(publishingTimes.first())})")
+                            Text("Keep Only 1 Slot (${format24hTo12hDisplay(form.publishingTimes.first())})")
                         }
                     }
 
@@ -743,7 +603,7 @@ fun AutomationScreen(
                             tint = PipelineCyan
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Timezone: $timezone", style = MaterialTheme.typography.titleSmall)
+                        Text("Timezone: ${form.timezone}", style = MaterialTheme.typography.titleSmall)
                     }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -751,8 +611,8 @@ fun AutomationScreen(
                     ) {
                         COMMON_TIMEZONES.forEach { (tzId, label) ->
                             FilterChip(
-                                selected = timezone == tzId,
-                                onClick = { timezone = tzId },
+                                selected = form.timezone == tzId,
+                                onClick = { form.timezone = tzId },
                                 label = { Text(label) }
                             )
                         }
@@ -761,14 +621,14 @@ fun AutomationScreen(
                     Text("Active Days of Week", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("mon", "tue", "wed", "thu", "fri", "sat", "sun").forEach { day ->
-                            val isSelected = selectedDays.contains(day)
+                            val isSelected = form.selectedDays.contains(day)
                             FilterChip(
                                 selected = isSelected,
                                 onClick = {
-                                    selectedDays = if (isSelected && selectedDays.size > 1) {
-                                        selectedDays - day
+                                    form.selectedDays = if (isSelected && form.selectedDays.size > 1) {
+                                        form.selectedDays - day
                                     } else {
-                                        selectedDays + day
+                                        form.selectedDays + day
                                     }
                                 },
                                 label = { Text(day.uppercase()) }
@@ -777,14 +637,14 @@ fun AutomationScreen(
                     }
 
                     OutlinedTextField(
-                        value = preferredTopics,
-                        onValueChange = { preferredTopics = it },
+                        value = form.preferredTopics,
+                        onValueChange = { form.preferredTopics = it },
                         label = { Text("Preferred Topics (comma-separated)") },
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
-                        value = avoidedTopics,
-                        onValueChange = { avoidedTopics = it },
+                        value = form.avoidedTopics,
+                        onValueChange = { form.avoidedTopics = it },
                         label = { Text("Avoided Topics (comma-separated)") },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -806,18 +666,18 @@ fun AutomationScreen(
                     Text("Voice, Subtitles & YouTube Policy", style = MaterialTheme.typography.titleMedium)
 
                     VoiceSelectorSection(
-                        selectedProvider = voiceProvider,
-                        selectedVoiceId = voiceId,
+                        selectedProvider = form.voiceProvider,
+                        selectedVoiceId = form.voiceId,
                         voiceSpeed = voiceState.voiceSpeed,
-                        onProviderChange = { voiceProvider = it },
-                        onVoiceChange = { voiceId = it },
+                        onProviderChange = { form.voiceProvider = it },
+                        onVoiceChange = { form.voiceId = it },
                         onSpeedChange = {},
                         voices = voiceState.voices,
                         previewingVoiceId = voiceState.previewingVoiceId,
                         playingVoiceId = voiceState.playingVoiceId,
                         previewError = voiceState.previewError,
                         onPreviewVoice = { vid ->
-                            onPreviewVoice(vid, voiceProvider, language, 1.0)
+                            onPreviewVoice(vid, form.voiceProvider, form.language, 1.0)
                         },
                         onStopPreview = onStopVoicePreview,
                         onOpenFullVoiceStudio = onOpenVoiceStudio
@@ -830,8 +690,8 @@ fun AutomationScreen(
                     ) {
                         STUDIO_SUBTITLE_PRESETS.forEach { preset ->
                             FilterChip(
-                                selected = subtitleStyle.equals(preset.id, ignoreCase = true),
-                                onClick = { subtitleStyle = preset.id },
+                                selected = form.subtitleStyle.equals(preset.id, ignoreCase = true),
+                                onClick = { form.subtitleStyle = preset.id },
                                 label = { Text(preset.name) }
                             )
                         }
@@ -850,57 +710,57 @@ fun AutomationScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(checked = autoPublish, onCheckedChange = { autoPublish = it })
+                        Switch(checked = form.autoPublish, onCheckedChange = { form.autoPublish = it })
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("private", "unlisted", "public").forEach { priv ->
                             FilterChip(
-                                selected = uploadPrivacy == priv,
-                                onClick = { uploadPrivacy = priv },
+                                selected = form.uploadPrivacy == priv,
+                                onClick = { form.uploadPrivacy = priv },
                                 label = { Text(priv.replaceFirstChar { it.uppercase() }) }
                             )
                         }
                     }
 
                     Text(
-                        text = "Max Concurrent Jobs: $maxConcurrentJobs • Max Retries: $maxRetries",
+                        text = "Max Concurrent Jobs: ${form.maxConcurrentJobs} • Max Retries: ${form.maxRetries}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(1, 2, 3).forEach { c ->
                             FilterChip(
-                                selected = maxConcurrentJobs == c,
-                                onClick = { maxConcurrentJobs = c },
+                                selected = form.maxConcurrentJobs == c,
+                                onClick = { form.maxConcurrentJobs = c },
                                 label = { Text("$c Concurrent") }
                             )
                         }
                         listOf(2, 3, 5).forEach { r ->
                             FilterChip(
-                                selected = maxRetries == r,
-                                onClick = { maxRetries = r },
+                                selected = form.maxRetries == r,
+                                onClick = { form.maxRetries = r },
                                 label = { Text("$r Retries") }
                             )
                         }
                     }
 
                     ViralProductionControlsSection(
-                        editingPace = editingPace,
-                        bgmMood = bgmMood,
-                        sfxEnabled = sfxEnabled,
-                        colorGrade = colorGrade,
-                        whisperSync = whisperSync,
-                        hookBannerEnabled = hookBannerEnabled,
-                        onEditingPaceChange = { editingPace = it },
-                        onBgmMoodChange = { bgmMood = it },
-                        onSfxEnabledChange = { sfxEnabled = it },
-                        onColorGradeChange = { colorGrade = it },
-                        onWhisperSyncChange = { whisperSync = it },
-                        onHookBannerEnabledChange = { hookBannerEnabled = it },
+                        editingPace = form.editingPace,
+                        bgmMood = form.bgmMood,
+                        sfxEnabled = form.sfxEnabled,
+                        colorGrade = form.colorGrade,
+                        whisperSync = form.whisperSync,
+                        hookBannerEnabled = form.hookBannerEnabled,
+                        onEditingPaceChange = { form.editingPace = it },
+                        onBgmMoodChange = { form.bgmMood = it },
+                        onSfxEnabledChange = { form.sfxEnabled = it },
+                        onColorGradeChange = { form.colorGrade = it },
+                        onWhisperSyncChange = { form.whisperSync = it },
+                        onHookBannerEnabledChange = { form.hookBannerEnabled = it },
                         showHookStyleSelector = true,
-                        hookStyle = hookStyle,
-                        onHookStyleChange = { hookStyle = it },
+                        hookStyle = form.hookStyle,
+                        onHookStyleChange = { form.hookStyle = it },
                         modifier = Modifier.padding(top = 6.dp)
                     )
                 }
@@ -911,10 +771,10 @@ fun AutomationScreen(
         item {
             Button(
                 onClick = {
-                    val safeTimes = publishingTimes
+                    val safeTimes = form.publishingTimes
                         .filter { Regex("^\\d{2}:\\d{2}$").matches(it) }
                         .ifEmpty { listOf("18:00") }
-                    val safeTz = timezone.ifBlank { TimeZone.getDefault().id }
+                    val safeTz = form.timezone.ifBlank { TimeZone.getDefault().id }
 
                     // Merge current channel profile into preferences.channel_schedules without losing other channels
                     val mergedChannelSchedules = savedChannelMap.toMutableMap()
@@ -922,50 +782,50 @@ fun AutomationScreen(
                         mergedChannelSchedules[selectedChannel.id] = ChannelAutopilotProfile(
                             channelId = selectedChannel.id,
                             channelName = selectedChannel.channelName,
-                            enabled = channelEnabled,
-                            niche = niche,
-                            language = language,
-                            audienceCountry = audienceCountry,
-                            videoFormat = format,
-                            durationSeconds = durationSeconds,
+                            enabled = form.channelEnabled,
+                            niche = form.niche,
+                            language = form.language,
+                            audienceCountry = form.audienceCountry,
+                            videoFormat = form.format,
+                            durationSeconds = form.durationSeconds,
                             videosPerDay = safeTimes.size,
                             publishingTimes = safeTimes,
-                            daysOfWeek = selectedDays,
+                            daysOfWeek = form.selectedDays,
                             timezone = safeTz,
-                            voiceProvider = voiceProvider,
-                            voiceId = voiceId,
-                            subtitleStyle = subtitleStyle,
-                            autoPublish = autoPublish,
-                            uploadPrivacy = uploadPrivacy,
-                            preferredTopics = preferredTopics,
-                            avoidedTopics = avoidedTopics,
-                            editingPace = editingPace,
-                            bgmMood = bgmMood,
-                            sfxEnabled = sfxEnabled,
-                            colorGrade = colorGrade,
-                            whisperSync = whisperSync,
-                            hookStyle = hookStyle,
-                            hookBannerEnabled = hookBannerEnabled
+                            voiceProvider = form.voiceProvider,
+                            voiceId = form.voiceId,
+                            subtitleStyle = form.subtitleStyle,
+                            autoPublish = form.autoPublish,
+                            uploadPrivacy = form.uploadPrivacy,
+                            preferredTopics = form.preferredTopics,
+                            avoidedTopics = form.avoidedTopics,
+                            editingPace = form.editingPace,
+                            bgmMood = form.bgmMood,
+                            sfxEnabled = form.sfxEnabled,
+                            colorGrade = form.colorGrade,
+                            whisperSync = form.whisperSync,
+                            hookStyle = form.hookStyle,
+                            hookBannerEnabled = form.hookBannerEnabled
                         )
                     }
 
                     val prefsPayload = mutableMapOf<String, Any>(
-                        "topic_preferences" to preferredTopics.split(",").map { it.trim() }.filter { it.isNotBlank() },
-                        "avoided_topics" to avoidedTopics.split(",").map { it.trim() }.filter { it.isNotBlank() },
-                        "voice_provider" to voiceProvider,
-                        "voice_id" to voiceId,
-                        "subtitle_style" to subtitleStyle,
-                        "upload_privacy" to uploadPrivacy,
-                        "auto_publish" to autoPublish,
-                        "editing_pace" to editingPace,
-                        "bgm_mood" to bgmMood,
-                        "sfx_enabled" to sfxEnabled,
-                        "color_grade" to colorGrade,
-                        "whisper_sync" to whisperSync,
-                        "hook_style" to hookStyle,
-                        "hook_banner" to hookBannerEnabled,
-                        "max_concurrent_jobs" to maxConcurrentJobs,
-                        "max_retries" to maxRetries
+                        "topic_preferences" to form.preferredTopics.split(",").map { it.trim() }.filter { it.isNotBlank() },
+                        "avoided_topics" to form.avoidedTopics.split(",").map { it.trim() }.filter { it.isNotBlank() },
+                        "voice_provider" to form.voiceProvider,
+                        "voice_id" to form.voiceId,
+                        "subtitle_style" to form.subtitleStyle,
+                        "upload_privacy" to form.uploadPrivacy,
+                        "auto_publish" to form.autoPublish,
+                        "editing_pace" to form.editingPace,
+                        "bgm_mood" to form.bgmMood,
+                        "sfx_enabled" to form.sfxEnabled,
+                        "color_grade" to form.colorGrade,
+                        "whisper_sync" to form.whisperSync,
+                        "hook_style" to form.hookStyle,
+                        "hook_banner" to form.hookBannerEnabled,
+                        "max_concurrent_jobs" to form.maxConcurrentJobs,
+                        "max_retries" to form.maxRetries
                     )
                     if (mergedChannelSchedules.isNotEmpty()) {
                         prefsPayload["channel_schedules"] = mergedChannelSchedules.values.map { it.toWireMap() }
@@ -977,14 +837,14 @@ fun AutomationScreen(
                     onSaveSchedule(
                         UpdateScheduleRequest(
                             enabled = masterEnabled,
-                            niche = niche,
-                            language = language.ifBlank { "en" },
-                            audienceCountry = audienceCountry.ifBlank { defaultCountryForLanguage(language) },
-                            videoFormat = format,
-                            durationSeconds = durationSeconds,
+                            niche = form.niche,
+                            language = form.language.ifBlank { "en" },
+                            audienceCountry = form.audienceCountry.ifBlank { defaultCountryForLanguage(form.language) },
+                            videoFormat = form.format,
+                            durationSeconds = form.durationSeconds,
                             videosPerDay = safeTimes.size,
                             publishingTimes = safeTimes,
-                            daysOfWeek = selectedDays.toList(),
+                            daysOfWeek = form.selectedDays.toList(),
                             timezone = safeTz,
                             preferences = prefsPayload
                         )
@@ -1006,4 +866,134 @@ fun AutomationScreen(
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
+}
+
+@Stable
+private class AutomationFormState(
+    channelEnabled: Boolean,
+    niche: String,
+    language: String,
+    audienceCountry: String,
+    format: String,
+    durationSeconds: Int,
+    publishingTimes: List<String>,
+    selectedDays: Set<String>,
+    timezone: String,
+    preferredTopics: String,
+    avoidedTopics: String,
+    voiceProvider: String,
+    voiceId: String,
+    subtitleStyle: String,
+    uploadPrivacy: String,
+    autoPublish: Boolean,
+    editingPace: String,
+    bgmMood: String,
+    sfxEnabled: Boolean,
+    colorGrade: String,
+    whisperSync: Boolean,
+    hookStyle: String,
+    hookBannerEnabled: Boolean,
+    maxConcurrentJobs: Int,
+    maxRetries: Int
+) {
+    var channelEnabled by mutableStateOf(channelEnabled)
+    var niche by mutableStateOf(niche)
+    var language by mutableStateOf(language)
+    var audienceCountry by mutableStateOf(audienceCountry)
+    var format by mutableStateOf(format)
+    var durationSeconds by mutableIntStateOf(durationSeconds)
+    var publishingTimes by mutableStateOf(publishingTimes)
+    var selectedDays by mutableStateOf(selectedDays)
+    var timezone by mutableStateOf(timezone)
+    var preferredTopics by mutableStateOf(preferredTopics)
+    var avoidedTopics by mutableStateOf(avoidedTopics)
+    var voiceProvider by mutableStateOf(voiceProvider)
+    var voiceId by mutableStateOf(voiceId)
+    var subtitleStyle by mutableStateOf(subtitleStyle)
+    var uploadPrivacy by mutableStateOf(uploadPrivacy)
+    var autoPublish by mutableStateOf(autoPublish)
+    var editingPace by mutableStateOf(editingPace)
+    var bgmMood by mutableStateOf(bgmMood)
+    var sfxEnabled by mutableStateOf(sfxEnabled)
+    var colorGrade by mutableStateOf(colorGrade)
+    var whisperSync by mutableStateOf(whisperSync)
+    var hookStyle by mutableStateOf(hookStyle)
+    var hookBannerEnabled by mutableStateOf(hookBannerEnabled)
+    var maxConcurrentJobs by mutableIntStateOf(maxConcurrentJobs)
+    var maxRetries by mutableIntStateOf(maxRetries)
+}
+
+private fun buildAutomationFormState(
+    existing: com.example.core.network.ScheduleDto?,
+    existingPrefs: Map<String, Any?>,
+    activeSavedChannel: ChannelAutopilotProfile?
+): AutomationFormState {
+    val lang = activeSavedChannel?.language ?: existing?.language ?: "hi"
+    val defaultTz = TimeZone.getDefault().id
+    val loadedTz = activeSavedChannel?.timezone ?: existing?.timezone
+    val rawTimes = activeSavedChannel?.publishingTimes
+        ?: existing?.publishingTimes?.takeIf { it.isNotEmpty() }
+        ?: listOf("18:00")
+    val rawSub = activeSavedChannel?.subtitleStyle
+        ?: existingPrefs["subtitle_style"]?.toString()?.let { raw ->
+            when (raw.lowercase()) {
+                "bold_shorts" -> "mrbeast"
+                "classic_clean", "minimal" -> "classic"
+                else -> raw
+            }
+        }
+        ?: "mrbeast"
+
+    return AutomationFormState(
+        channelEnabled = activeSavedChannel?.enabled ?: true,
+        niche = activeSavedChannel?.niche ?: existing?.niche ?: "Facts",
+        language = lang,
+        audienceCountry = activeSavedChannel?.audienceCountry
+            ?: existing?.audienceCountry
+            ?: defaultCountryForLanguage(lang),
+        format = activeSavedChannel?.videoFormat ?: existing?.videoFormat ?: "9:16",
+        durationSeconds = activeSavedChannel?.durationSeconds ?: existing?.durationSeconds ?: 60,
+        publishingTimes = rawTimes,
+        selectedDays = activeSavedChannel?.daysOfWeek
+            ?: (existing?.daysOfWeek ?: listOf("mon", "tue", "wed", "thu", "fri", "sat", "sun")).toSet(),
+        timezone = if (loadedTz.isNullOrBlank() || loadedTz == "UTC") defaultTz else loadedTz,
+        preferredTopics = activeSavedChannel?.preferredTopics
+            ?: (existingPrefs["topic_preferences"] as? List<*>)?.joinToString(", ")
+            ?: "",
+        avoidedTopics = activeSavedChannel?.avoidedTopics
+            ?: (existingPrefs["avoided_topics"] as? List<*>)?.joinToString(", ")
+            ?: "",
+        voiceProvider = activeSavedChannel?.voiceProvider
+            ?: existingPrefs["voice_provider"]?.toString()
+            ?: "gemini_tts",
+        voiceId = activeSavedChannel?.voiceId
+            ?: existingPrefs["voice_id"]?.toString()
+            ?: "Charon",
+        subtitleStyle = rawSub,
+        uploadPrivacy = activeSavedChannel?.uploadPrivacy
+            ?: existingPrefs["upload_privacy"]?.toString()
+            ?: "private",
+        autoPublish = activeSavedChannel?.autoPublish
+            ?: (existingPrefs["auto_publish"] as? Boolean ?: true),
+        editingPace = activeSavedChannel?.editingPace
+            ?: existingPrefs["editing_pace"]?.toString()?.ifBlank { "viral_fast" }
+            ?: "viral_fast",
+        bgmMood = activeSavedChannel?.bgmMood
+            ?: existingPrefs["bgm_mood"]?.toString()?.ifBlank { "auto" }
+            ?: "auto",
+        sfxEnabled = activeSavedChannel?.sfxEnabled
+            ?: (existingPrefs["sfx_enabled"] as? Boolean ?: true),
+        colorGrade = activeSavedChannel?.colorGrade
+            ?: existingPrefs["color_grade"]?.toString()?.ifBlank { "vibrant" }
+            ?: "vibrant",
+        whisperSync = activeSavedChannel?.whisperSync
+            ?: (existingPrefs["whisper_sync"] as? Boolean ?: true),
+        hookStyle = activeSavedChannel?.hookStyle
+            ?: existingPrefs["hook_style"]?.toString()?.ifBlank { "viral_retention" }
+            ?: "viral_retention",
+        hookBannerEnabled = activeSavedChannel?.hookBannerEnabled
+            ?: (existingPrefs["hook_banner"] as? Boolean ?: true),
+        maxConcurrentJobs = (existingPrefs["max_concurrent_jobs"] as? Number)?.toInt() ?: 1,
+        maxRetries = (existingPrefs["max_retries"] as? Number)?.toInt() ?: 3
+    )
 }

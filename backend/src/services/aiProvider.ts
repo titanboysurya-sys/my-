@@ -426,6 +426,22 @@ class GroqAIProvider implements AIProviderClient {
       if (res.status === 429) {
         sawRateLimit = true;
         errors.push(`${model}: HTTP 429`);
+        // Retry once after 1.5s backoff before moving to next model
+        await new Promise((r) => setTimeout(r, 1500));
+        const retryRes = await this.requestGroqChat(model, ensuredSystem, userPrompt, true);
+        if (retryRes.ok) {
+          const data = (await retryRes.json()) as {
+            choices?: Array<{ message?: { content?: string } }>;
+          };
+          const rawText = data.choices?.[0]?.message?.content;
+          if (rawText) {
+            try {
+              return parseJsonLoose<T>(rawText);
+            } catch {
+              // ignore malformed json on retry
+            }
+          }
+        }
         if (i + 1 < candidates.length) {
           continue;
         }
@@ -1378,6 +1394,9 @@ Return strictly valid JSON.`;
   const transitionsCycle = ['punch', 'slide_left', 'zoom', 'slide_right', 'flash', 'slide_up'];
 
   for (const chunk of chunks) {
+    if (chunk.chunkIndex > 1) {
+      await new Promise((r) => setTimeout(r, 700)); // Throttling delay between chunks for Groq rate limit protection
+    }
     if (params.onChunkProgress) {
       await params.onChunkProgress(chunk.chunkIndex, chunk.totalChunks);
     }
@@ -1530,7 +1549,12 @@ RULES:
 Return strictly valid JSON.`;
 
   const batchSize = 14;
+  let batchCount = 0;
   for (let offset = 0; offset < params.scenes.length; offset += batchSize) {
+    if (batchCount > 0) {
+      await new Promise((r) => setTimeout(r, 600)); // Throttling delay between verification batches for Groq rate limit protection
+    }
+    batchCount++;
     const batch = params.scenes.slice(offset, offset + batchSize);
     const userPrompt = JSON.stringify({
       topic: params.topic,

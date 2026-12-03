@@ -322,7 +322,8 @@ class StudioViewModel(
         language: String? = null,
         defaultQuality: String? = null,
         defaultFormat: String? = null,
-        notificationsEnabled: Boolean? = null
+        notificationsEnabled: Boolean? = null,
+        watermarkEnabled: Boolean? = null
     ) {
         viewModelScope.launch {
             repository.updateAppPreferences(
@@ -330,7 +331,8 @@ class StudioViewModel(
                 language = language,
                 defaultQuality = defaultQuality,
                 defaultFormat = defaultFormat,
-                notificationsEnabled = notificationsEnabled
+                notificationsEnabled = notificationsEnabled,
+                watermarkEnabled = watermarkEnabled
             )
         }
     }

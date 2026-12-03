@@ -44,7 +44,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -132,36 +134,17 @@ fun ProjectDetailScreen(
     val project = detail?.project
     val latestScript = detail?.scripts?.firstOrNull()
 
-    var scriptText by remember(latestScript?.id) {
-        mutableStateOf(latestScript?.narrationText ?: latestScript?.scriptText ?: "")
+    val projectKey = project?.id
+    val scriptKey = latestScript?.id
+    val channelsKey = channels.size
+
+    val editor = remember(projectKey, scriptKey, channelsKey) {
+        buildProjectDetailEditorState(project, latestScript, channels)
     }
+
     var tone by remember { mutableStateOf("engaging") }
     var isDownloadingMp4 by remember(projectId) { mutableStateOf(false) }
     var showDeleteDialog by remember(projectId) { mutableStateOf(false) }
-
-    val seoMap = project?.seoMetadata.orEmpty()
-    val uploadMap = project?.uploadConfig.orEmpty()
-    val subMap = project?.subtitleStyle.orEmpty()
-    val musicMap = project?.musicConfig.orEmpty()
-
-    var publishTitle by remember(project?.id, project?.title) {
-        mutableStateOf((seoMap["title"] as? String)?.ifBlank { project?.title } ?: project?.title ?: "")
-    }
-    var publishDescription by remember(project?.id, seoMap["description"]) {
-        mutableStateOf(seoMap["description"]?.toString().orEmpty())
-    }
-    var publishTagsCsv by remember(project?.id, seoMap["tags"]) {
-        val list = (seoMap["tags"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
-        mutableStateOf(list.joinToString(", "))
-    }
-    var publishPrivacy by remember(project?.id, uploadMap["privacy_status"]) {
-        mutableStateOf(uploadMap["privacy_status"]?.toString()?.ifBlank { "private" } ?: "private")
-    }
-    var selectedChannelId by remember(project?.id, channels) {
-        val existingCh = uploadMap["youtube_account_id"]?.toString()?.takeIf { it.isNotBlank() }
-        mutableStateOf(existingCh ?: channels.firstOrNull { it.isDefault }?.id ?: channels.firstOrNull()?.id)
-    }
-    var schedulePublishLater by remember(project?.id) { mutableStateOf(false) }
 
     val initialScheduleCal = remember {
         Calendar.getInstance().apply {
@@ -188,102 +171,11 @@ fun ProjectDetailScreen(
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
 
-    var editVoiceProvider by remember(project?.id, project?.voiceProvider) {
-        mutableStateOf(project?.voiceProvider ?: "gemini_tts")
-    }
-    var editVoiceId by remember(project?.id, project?.voiceId) {
-        mutableStateOf(project?.voiceId?.ifBlank { "Charon" } ?: "Charon")
-    }
-    var editVoiceSpeed by remember(project?.id, project?.voiceSpeed) {
-        mutableStateOf(project?.voiceSpeed ?: 1.0)
-    }
-    var editSubtitlesEnabled by remember(project?.id, subMap["enabled"]) {
-        mutableStateOf(subMap["enabled"] as? Boolean ?: true)
-    }
-    var editSubtitlePreset by remember(project?.id, subMap["preset"]) {
-        mutableStateOf(subMap["preset"]?.toString()?.ifBlank { "mrbeast" } ?: "mrbeast")
-    }
-    var editSubtitlePosition by remember(project?.id, subMap["position"]) {
-        mutableStateOf(subMap["position"]?.toString()?.ifBlank { "bottom_safe" } ?: "bottom_safe")
-    }
-    var editEditingPace by remember(project?.id, uploadMap["editing_pace"]) {
-        mutableStateOf(uploadMap["editing_pace"]?.toString()?.ifBlank { "viral_fast" } ?: "viral_fast")
-    }
-    var editBgmMood by remember(project?.id, uploadMap["bgm_mood"]) {
-        mutableStateOf(uploadMap["bgm_mood"]?.toString()?.ifBlank { "auto" } ?: "auto")
-    }
-    var editSfxEnabled by remember(project?.id, uploadMap["sfx_enabled"]) {
-        mutableStateOf(uploadMap["sfx_enabled"] as? Boolean ?: true)
-    }
-    var editColorGrade by remember(project?.id, uploadMap["color_grade"]) {
-        mutableStateOf(uploadMap["color_grade"]?.toString()?.ifBlank { "vibrant" } ?: "vibrant")
-    }
-    var editWhisperSync by remember(project?.id, uploadMap["whisper_sync"]) {
-        mutableStateOf(uploadMap["whisper_sync"] as? Boolean ?: true)
-    }
-    var editHookBannerEnabled by remember(project?.id, uploadMap["hook_banner"]) {
-        mutableStateOf(uploadMap["hook_banner"] as? Boolean ?: true)
-    }
-    var editWatermarkEnabled by remember(project?.id, uploadMap["watermark_enabled"]) {
-        mutableStateOf(uploadMap["watermark_enabled"] as? Boolean ?: true)
-    }
-    var editWatermarkText by remember(project?.id, uploadMap["watermark_text"]) {
-        mutableStateOf(
-            uploadMap["watermark_text"]?.toString()?.ifBlank { "Yashora Reel Generator" }
-                ?: "Yashora Reel Generator"
-        )
-    }
-    var editWatermarkPosition by remember(project?.id, uploadMap["watermark_position"]) {
-        mutableStateOf(uploadMap["watermark_position"]?.toString()?.ifBlank { "top_right" } ?: "top_right")
-    }
-    var editWatermarkOpacity by remember(project?.id, uploadMap["watermark_opacity"]) {
-        mutableStateOf((uploadMap["watermark_opacity"] as? Number)?.toDouble()?.coerceIn(0.35, 1.0) ?: 0.92)
-    }
-    var editWatermarkSize by remember(project?.id, uploadMap["watermark_size"]) {
-        mutableStateOf(uploadMap["watermark_size"]?.toString()?.ifBlank { "medium" } ?: "medium")
-    }
-    var editOutroBrandingEnabled by remember(project?.id, uploadMap["outro_branding_enabled"]) {
-        mutableStateOf(uploadMap["outro_branding_enabled"] as? Boolean ?: true)
-    }
-    var editOutroBrandingText by remember(project?.id, uploadMap["outro_branding_text"]) {
-        mutableStateOf(
-            uploadMap["outro_branding_text"]?.toString()?.ifBlank { "Made by Yashora Reel Generator" }
-                ?: "Made by Yashora Reel Generator"
-        )
-    }
-    var editSubscribeCtaEnabled by remember(project?.id, uploadMap["subscribe_cta_enabled"]) {
-        mutableStateOf(uploadMap["subscribe_cta_enabled"] as? Boolean ?: false)
-    }
-    var editCharacterBible by remember(project?.id, uploadMap["character_bible"]) {
-        mutableStateOf(uploadMap["character_bible"]?.toString().orEmpty())
-    }
-    var editNarrationVolume by remember(project?.id, musicMap["narration_volume"]) {
-        mutableStateOf((musicMap["narration_volume"] as? Number)?.toDouble() ?: 1.05)
-    }
-    var editMusicVolume by remember(project?.id, musicMap["music_volume"]) {
-        mutableStateOf((musicMap["music_volume"] as? Number)?.toDouble() ?: 0.16)
-    }
-    var editSfxVolume by remember(project?.id, musicMap["sfx_volume"]) {
-        mutableStateOf((musicMap["sfx_volume"] as? Number)?.toDouble() ?: 1.0)
-    }
-    var editDuckingEnabled by remember(project?.id, musicMap["ducking_enabled"]) {
-        mutableStateOf(musicMap["ducking_enabled"] as? Boolean ?: true)
-    }
-
-    var replacingScene by remember(project?.id) { mutableStateOf<SceneDto?>(null) }
+    var replacingScene by remember(projectId) { mutableStateOf<SceneDto?>(null) }
     var regenerateVoiceOnRerender by remember { mutableStateOf(false) }
     var refetchMediaOnRerender by remember { mutableStateOf(false) }
 
-    var expandPublishCard by remember(project?.id, project?.status) {
-        mutableStateOf(project?.status == "ready_for_review")
-    }
-    var expandThumbnailStudio by remember(project?.id) { mutableStateOf(false) }
-    var expandCreativeStudio by remember(project?.id) { mutableStateOf(false) }
-    var expandScriptEditor by remember(project?.id, project?.status) {
-        mutableStateOf(project?.status == "draft" || project?.status == "awaiting_script_approval")
-    }
-
-    val computedPublishAtIso = if (schedulePublishLater) {
+    val computedPublishAtIso = if (editor.schedulePublishLater) {
         buildUtcIsoFromLocalDateTime(scheduledDateMillis, scheduledHour, scheduledMinute)
     } else null
 
@@ -353,34 +245,34 @@ fun ProjectDetailScreen(
     }
 
     fun buildSettingsPayload(): UpdateProjectSettingsRequest = UpdateProjectSettingsRequest(
-        title = publishTitle.trim().takeIf { it.isNotBlank() },
-        description = publishDescription.trim(),
-        tags = publishTagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(25),
-        voiceProvider = editVoiceProvider,
-        voiceId = editVoiceId,
-        voiceSpeed = editVoiceSpeed,
-        subtitlePreset = editSubtitlePreset,
-        subtitlePosition = editSubtitlePosition,
-        subtitlesEnabled = editSubtitlesEnabled,
-        editingPace = editEditingPace,
-        bgmMood = editBgmMood,
-        sfxEnabled = editSfxEnabled,
-        colorGrade = editColorGrade,
-        whisperSync = editWhisperSync,
-        hookBannerEnabled = editHookBannerEnabled,
-        characterBible = editCharacterBible.trim(),
-        watermarkEnabled = editWatermarkEnabled,
-        watermarkText = editWatermarkText.trim().ifBlank { "Yashora Reel Generator" },
-        watermarkPosition = editWatermarkPosition,
-        watermarkOpacity = editWatermarkOpacity,
-        watermarkSize = editWatermarkSize,
-        outroBrandingEnabled = editOutroBrandingEnabled,
-        outroBrandingText = editOutroBrandingText.trim().ifBlank { "Made by Yashora Reel Generator" },
-        subscribeCtaEnabled = editSubscribeCtaEnabled,
-        narrationVolume = editNarrationVolume,
-        musicVolume = editMusicVolume,
-        sfxVolume = editSfxVolume,
-        duckingEnabled = editDuckingEnabled
+        title = editor.publishTitle.trim().takeIf { it.isNotBlank() },
+        description = editor.publishDescription.trim(),
+        tags = editor.publishTagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(25),
+        voiceProvider = editor.editVoiceProvider,
+        voiceId = editor.editVoiceId,
+        voiceSpeed = editor.editVoiceSpeed,
+        subtitlePreset = editor.editSubtitlePreset,
+        subtitlePosition = editor.editSubtitlePosition,
+        subtitlesEnabled = editor.editSubtitlesEnabled,
+        editingPace = editor.editEditingPace,
+        bgmMood = editor.editBgmMood,
+        sfxEnabled = editor.editSfxEnabled,
+        colorGrade = editor.editColorGrade,
+        whisperSync = editor.editWhisperSync,
+        hookBannerEnabled = editor.editHookBannerEnabled,
+        characterBible = editor.editCharacterBible.trim(),
+        watermarkEnabled = editor.editWatermarkEnabled,
+        watermarkText = editor.editWatermarkText.trim().ifBlank { "Yashora Reel Generator" },
+        watermarkPosition = editor.editWatermarkPosition,
+        watermarkOpacity = editor.editWatermarkOpacity,
+        watermarkSize = editor.editWatermarkSize,
+        outroBrandingEnabled = editor.editOutroBrandingEnabled,
+        outroBrandingText = editor.editOutroBrandingText.trim().ifBlank { "Made by Yashora Reel Generator" },
+        subscribeCtaEnabled = editor.editSubscribeCtaEnabled,
+        narrationVolume = editor.editNarrationVolume,
+        musicVolume = editor.editMusicVolume,
+        sfxVolume = editor.editSfxVolume,
+        duckingEnabled = editor.editDuckingEnabled
     )
 
     replacingScene?.let { activeScene ->
@@ -522,43 +414,43 @@ fun ProjectDetailScreen(
                         subtitle = if (isAwaitingReview) "Edit title/tags or push directly to YouTube" else "Upload rendered MP4 directly without re-rendering",
                         icon = Icons.Rounded.CloudUpload,
                         iconTint = if (isAwaitingReview) StudioEmerald else SignalCrimson,
-                        expanded = expandPublishCard,
-                        onToggle = { expandPublishCard = !expandPublishCard },
+                        expanded = editor.expandPublishCard,
+                        onToggle = { editor.expandPublishCard = !editor.expandPublishCard },
                         testTag = "toggle_publish_card_button",
                         accentBorderColor = if (isAwaitingReview) StudioEmerald else null
                     ) {
                         ProjectPublishCardContent(
                             isAwaitingReview = isAwaitingReview,
                             isLoading = uiState.isLoading,
-                            publishTitle = publishTitle,
-                            publishDescription = publishDescription,
-                            publishTagsCsv = publishTagsCsv,
-                            publishPrivacy = publishPrivacy,
+                            publishTitle = editor.publishTitle,
+                            publishDescription = editor.publishDescription,
+                            publishTagsCsv = editor.publishTagsCsv,
+                            publishPrivacy = editor.publishPrivacy,
                             channels = channels,
-                            selectedChannelId = selectedChannelId,
-                            schedulePublishLater = schedulePublishLater,
+                            selectedChannelId = editor.selectedChannelId,
+                            schedulePublishLater = editor.schedulePublishLater,
                             scheduledDateMillis = scheduledDateMillis,
                             scheduledHour = scheduledHour,
                             scheduledMinute = scheduledMinute,
                             computedPublishAtIso = computedPublishAtIso,
-                            onTitleChange = { publishTitle = it },
-                            onDescriptionChange = { publishDescription = it },
-                            onTagsChange = { publishTagsCsv = it },
-                            onPrivacyChange = { publishPrivacy = it },
-                            onSelectChannel = { selectedChannelId = it },
-                            onScheduleLaterChange = { schedulePublishLater = it },
+                            onTitleChange = { editor.publishTitle = it },
+                            onDescriptionChange = { editor.publishDescription = it },
+                            onTagsChange = { editor.publishTagsCsv = it },
+                            onPrivacyChange = { editor.publishPrivacy = it },
+                            onSelectChannel = { editor.selectedChannelId = it },
+                            onScheduleLaterChange = { editor.schedulePublishLater = it },
                             onPickDate = { showDatePicker = true },
                             onPickTime = { showTimePicker = true },
                             onPublishClick = {
                                 onPublishProject(
                                     projectId,
                                     PublishProjectRequest(
-                                        title = publishTitle.trim().takeIf { it.isNotBlank() },
-                                        description = publishDescription.trim(),
-                                        tags = publishTagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(25),
-                                        privacyStatus = if (schedulePublishLater) "private" else publishPrivacy,
+                                        title = editor.publishTitle.trim().takeIf { it.isNotBlank() },
+                                        description = editor.publishDescription.trim(),
+                                        tags = editor.publishTagsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }.take(25),
+                                        privacyStatus = if (editor.schedulePublishLater) "private" else editor.publishPrivacy,
                                         scheduledPublishTime = computedPublishAtIso,
-                                        youtubeAccountId = selectedChannelId
+                                        youtubeAccountId = editor.selectedChannelId
                                     )
                                 )
                             }
@@ -572,12 +464,12 @@ fun ProjectDetailScreen(
                         subtitle = "Generate & apply high-CTR thumbnail variations",
                         icon = Icons.Rounded.Image,
                         iconTint = StudioAmber,
-                        expanded = expandThumbnailStudio,
-                        onToggle = { expandThumbnailStudio = !expandThumbnailStudio },
+                        expanded = editor.expandThumbnailStudio,
+                        onToggle = { editor.expandThumbnailStudio = !editor.expandThumbnailStudio },
                         testTag = "toggle_thumbnail_studio_button"
                     ) {
                         ThumbnailStudioCard(
-                            defaultHeadline = publishTitle.ifBlank { project.title },
+                            defaultHeadline = editor.publishTitle.ifBlank { project.title },
                             currentThumbnailUrl = project.thumbnailSignedUrl,
                             variations = uiState.thumbnailVariations,
                             isGenerating = uiState.isGeneratingThumbnails,
@@ -632,27 +524,27 @@ fun ProjectDetailScreen(
             item {
                 CollapsibleStudioCard(
                     title = "Voice, Subtitles & Yashora Branding",
-                    subtitle = "Voice: $editVoiceId • Subtitles: ${editSubtitlePreset.uppercase()} • Watermark & Outro",
+                    subtitle = "Voice: ${editor.editVoiceId} • Subtitles: ${editor.editSubtitlePreset.uppercase()} • Watermark & Outro",
                     icon = Icons.Rounded.Tune,
                     iconTint = PipelineCyan,
-                    expanded = expandCreativeStudio,
-                    onToggle = { expandCreativeStudio = !expandCreativeStudio },
+                    expanded = editor.expandCreativeStudio,
+                    onToggle = { editor.expandCreativeStudio = !editor.expandCreativeStudio },
                     testTag = "toggle_creative_studio_button"
                 ) {
                     VoiceSelectorSection(
-                        selectedProvider = editVoiceProvider,
-                        selectedVoiceId = editVoiceId,
-                        voiceSpeed = editVoiceSpeed,
+                        selectedProvider = editor.editVoiceProvider,
+                        selectedVoiceId = editor.editVoiceId,
+                        voiceSpeed = editor.editVoiceSpeed,
                         onProviderChange = {
-                            editVoiceProvider = it
+                            editor.editVoiceProvider = it
                             regenerateVoiceOnRerender = true
                         },
                         onVoiceChange = {
-                            editVoiceId = it
+                            editor.editVoiceId = it
                             regenerateVoiceOnRerender = true
                         },
                         onSpeedChange = {
-                            editVoiceSpeed = it
+                            editor.editVoiceSpeed = it
                             regenerateVoiceOnRerender = true
                         },
                         voices = voiceState.voices,
@@ -660,63 +552,63 @@ fun ProjectDetailScreen(
                         playingVoiceId = voiceState.playingVoiceId,
                         previewError = voiceState.previewError,
                         onPreviewVoice = { vid ->
-                            onPreviewVoice(vid, editVoiceProvider, project.language, editVoiceSpeed)
+                            onPreviewVoice(vid, editor.editVoiceProvider, project.language, editor.editVoiceSpeed)
                         },
                         onStopPreview = onStopVoicePreview,
                         onOpenFullVoiceStudio = onOpenVoiceStudio
                     )
                     HorizontalDivider()
                     SubtitleStyleSelectorSection(
-                        enabled = editSubtitlesEnabled,
-                        selectedPreset = editSubtitlePreset,
-                        selectedPosition = editSubtitlePosition,
-                        onEnabledChange = { editSubtitlesEnabled = it },
-                        onPresetChange = { editSubtitlePreset = it },
-                        onPositionChange = { editSubtitlePosition = it }
+                        enabled = editor.editSubtitlesEnabled,
+                        selectedPreset = editor.editSubtitlePreset,
+                        selectedPosition = editor.editSubtitlePosition,
+                        onEnabledChange = { editor.editSubtitlesEnabled = it },
+                        onPresetChange = { editor.editSubtitlePreset = it },
+                        onPositionChange = { editor.editSubtitlePosition = it }
                     )
                     HorizontalDivider()
                     ViralProductionControlsSection(
-                        editingPace = editEditingPace,
-                        bgmMood = editBgmMood,
-                        sfxEnabled = editSfxEnabled,
-                        colorGrade = editColorGrade,
-                        whisperSync = editWhisperSync,
-                        hookBannerEnabled = editHookBannerEnabled,
-                        onEditingPaceChange = { editEditingPace = it },
-                        onBgmMoodChange = { editBgmMood = it },
-                        onSfxEnabledChange = { editSfxEnabled = it },
-                        onColorGradeChange = { editColorGrade = it },
-                        onWhisperSyncChange = { editWhisperSync = it },
-                        onHookBannerEnabledChange = { editHookBannerEnabled = it }
+                        editingPace = editor.editEditingPace,
+                        bgmMood = editor.editBgmMood,
+                        sfxEnabled = editor.editSfxEnabled,
+                        colorGrade = editor.editColorGrade,
+                        whisperSync = editor.editWhisperSync,
+                        hookBannerEnabled = editor.editHookBannerEnabled,
+                        onEditingPaceChange = { editor.editEditingPace = it },
+                        onBgmMoodChange = { editor.editBgmMood = it },
+                        onSfxEnabledChange = { editor.editSfxEnabled = it },
+                        onColorGradeChange = { editor.editColorGrade = it },
+                        onWhisperSyncChange = { editor.editWhisperSync = it },
+                        onHookBannerEnabledChange = { editor.editHookBannerEnabled = it }
                     )
                     HorizontalDivider()
                     BrandingAndMixerSection(
-                        watermarkText = editWatermarkText,
-                        subscribeCtaEnabled = editSubscribeCtaEnabled,
-                        characterBible = editCharacterBible,
-                        narrationVolume = editNarrationVolume,
-                        musicVolume = editMusicVolume,
-                        sfxVolume = editSfxVolume,
-                        duckingEnabled = editDuckingEnabled,
-                        onWatermarkTextChange = { editWatermarkText = it },
-                        onSubscribeCtaChange = { editSubscribeCtaEnabled = it },
-                        onCharacterBibleChange = { editCharacterBible = it },
-                        onNarrationVolumeChange = { editNarrationVolume = it },
-                        onMusicVolumeChange = { editMusicVolume = it },
-                        onSfxVolumeChange = { editSfxVolume = it },
-                        onDuckingEnabledChange = { editDuckingEnabled = it },
-                        watermarkEnabled = editWatermarkEnabled,
-                        watermarkPosition = editWatermarkPosition,
-                        watermarkOpacity = editWatermarkOpacity,
-                        watermarkSize = editWatermarkSize,
-                        outroBrandingEnabled = editOutroBrandingEnabled,
-                        outroBrandingText = editOutroBrandingText,
-                        onWatermarkEnabledChange = { editWatermarkEnabled = it },
-                        onWatermarkPositionChange = { editWatermarkPosition = it },
-                        onWatermarkOpacityChange = { editWatermarkOpacity = it },
-                        onWatermarkSizeChange = { editWatermarkSize = it },
-                        onOutroBrandingEnabledChange = { editOutroBrandingEnabled = it },
-                        onOutroBrandingTextChange = { editOutroBrandingText = it }
+                        watermarkText = editor.editWatermarkText,
+                        subscribeCtaEnabled = editor.editSubscribeCtaEnabled,
+                        characterBible = editor.editCharacterBible,
+                        narrationVolume = editor.editNarrationVolume,
+                        musicVolume = editor.editMusicVolume,
+                        sfxVolume = editor.editSfxVolume,
+                        duckingEnabled = editor.editDuckingEnabled,
+                        onWatermarkTextChange = { editor.editWatermarkText = it },
+                        onSubscribeCtaChange = { editor.editSubscribeCtaEnabled = it },
+                        onCharacterBibleChange = { editor.editCharacterBible = it },
+                        onNarrationVolumeChange = { editor.editNarrationVolume = it },
+                        onMusicVolumeChange = { editor.editMusicVolume = it },
+                        onSfxVolumeChange = { editor.editSfxVolume = it },
+                        onDuckingEnabledChange = { editor.editDuckingEnabled = it },
+                        watermarkEnabled = editor.editWatermarkEnabled,
+                        watermarkPosition = editor.editWatermarkPosition,
+                        watermarkOpacity = editor.editWatermarkOpacity,
+                        watermarkSize = editor.editWatermarkSize,
+                        outroBrandingEnabled = editor.editOutroBrandingEnabled,
+                        outroBrandingText = editor.editOutroBrandingText,
+                        onWatermarkEnabledChange = { editor.editWatermarkEnabled = it },
+                        onWatermarkPositionChange = { editor.editWatermarkPosition = it },
+                        onWatermarkOpacityChange = { editor.editWatermarkOpacity = it },
+                        onWatermarkSizeChange = { editor.editWatermarkSize = it },
+                        onOutroBrandingEnabledChange = { editor.editOutroBrandingEnabled = it },
+                        onOutroBrandingTextChange = { editor.editOutroBrandingText = it }
                     )
                     HorizontalDivider()
                     Row(
@@ -780,22 +672,22 @@ fun ProjectDetailScreen(
             }
 
             item {
-                val wordCount = scriptText.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+                val wordCount = editor.scriptText.trim().split(Regex("\\s+")).count { it.isNotBlank() }
                 CollapsibleStudioCard(
                     title = "Script Editor (v${latestScript?.version ?: 1})",
                     subtitle = "$wordCount words • Tap to view or edit narration",
                     icon = Icons.Rounded.Description,
                     iconTint = StudioEmerald,
-                    expanded = expandScriptEditor,
-                    onToggle = { expandScriptEditor = !expandScriptEditor },
+                    expanded = editor.expandScriptEditor,
+                    onToggle = { editor.expandScriptEditor = !editor.expandScriptEditor },
                     testTag = "toggle_script_editor_button"
                 ) {
                     ProjectScriptEditorContent(
-                        scriptText = scriptText,
-                        onScriptChange = { scriptText = it },
-                        onSave = { onSaveScript(projectId, scriptText, project.title, false) },
+                        scriptText = editor.scriptText,
+                        onScriptChange = { editor.scriptText = it },
+                        onSave = { onSaveScript(projectId, editor.scriptText, project.title, false) },
                         onRegenerate = { onRegenerateScript(projectId, tone, project.durationSeconds) },
-                        onApproveAndContinue = { onSaveScript(projectId, scriptText, project.title, true) }
+                        onApproveAndContinue = { onSaveScript(projectId, editor.scriptText, project.title, true) }
                     )
                 }
             }
@@ -823,4 +715,137 @@ fun ProjectDetailScreen(
             }
         }
     }
+}
+
+@Stable
+private class ProjectDetailEditorState(
+    scriptText: String,
+    publishTitle: String,
+    publishDescription: String,
+    publishTagsCsv: String,
+    publishPrivacy: String,
+    selectedChannelId: String?,
+    schedulePublishLater: Boolean,
+    editVoiceProvider: String,
+    editVoiceId: String,
+    editVoiceSpeed: Double,
+    editSubtitlesEnabled: Boolean,
+    editSubtitlePreset: String,
+    editSubtitlePosition: String,
+    editEditingPace: String,
+    editBgmMood: String,
+    editSfxEnabled: Boolean,
+    editColorGrade: String,
+    editWhisperSync: Boolean,
+    editHookBannerEnabled: Boolean,
+    editWatermarkEnabled: Boolean,
+    editWatermarkText: String,
+    editWatermarkPosition: String,
+    editWatermarkOpacity: Double,
+    editWatermarkSize: String,
+    editOutroBrandingEnabled: Boolean,
+    editOutroBrandingText: String,
+    editSubscribeCtaEnabled: Boolean,
+    editCharacterBible: String,
+    editNarrationVolume: Double,
+    editMusicVolume: Double,
+    editSfxVolume: Double,
+    editDuckingEnabled: Boolean,
+    expandPublishCard: Boolean,
+    expandThumbnailStudio: Boolean,
+    expandCreativeStudio: Boolean,
+    expandScriptEditor: Boolean
+) {
+    var scriptText by mutableStateOf(scriptText)
+    var publishTitle by mutableStateOf(publishTitle)
+    var publishDescription by mutableStateOf(publishDescription)
+    var publishTagsCsv by mutableStateOf(publishTagsCsv)
+    var publishPrivacy by mutableStateOf(publishPrivacy)
+    var selectedChannelId by mutableStateOf(selectedChannelId)
+    var schedulePublishLater by mutableStateOf(schedulePublishLater)
+    var editVoiceProvider by mutableStateOf(editVoiceProvider)
+    var editVoiceId by mutableStateOf(editVoiceId)
+    var editVoiceSpeed by mutableDoubleStateOf(editVoiceSpeed)
+    var editSubtitlesEnabled by mutableStateOf(editSubtitlesEnabled)
+    var editSubtitlePreset by mutableStateOf(editSubtitlePreset)
+    var editSubtitlePosition by mutableStateOf(editSubtitlePosition)
+    var editEditingPace by mutableStateOf(editEditingPace)
+    var editBgmMood by mutableStateOf(editBgmMood)
+    var editSfxEnabled by mutableStateOf(editSfxEnabled)
+    var editColorGrade by mutableStateOf(editColorGrade)
+    var editWhisperSync by mutableStateOf(editWhisperSync)
+    var editHookBannerEnabled by mutableStateOf(editHookBannerEnabled)
+    var editWatermarkEnabled by mutableStateOf(editWatermarkEnabled)
+    var editWatermarkText by mutableStateOf(editWatermarkText)
+    var editWatermarkPosition by mutableStateOf(editWatermarkPosition)
+    var editWatermarkOpacity by mutableDoubleStateOf(editWatermarkOpacity)
+    var editWatermarkSize by mutableStateOf(editWatermarkSize)
+    var editOutroBrandingEnabled by mutableStateOf(editOutroBrandingEnabled)
+    var editOutroBrandingText by mutableStateOf(editOutroBrandingText)
+    var editSubscribeCtaEnabled by mutableStateOf(editSubscribeCtaEnabled)
+    var editCharacterBible by mutableStateOf(editCharacterBible)
+    var editNarrationVolume by mutableDoubleStateOf(editNarrationVolume)
+    var editMusicVolume by mutableDoubleStateOf(editMusicVolume)
+    var editSfxVolume by mutableDoubleStateOf(editSfxVolume)
+    var editDuckingEnabled by mutableStateOf(editDuckingEnabled)
+    var expandPublishCard by mutableStateOf(expandPublishCard)
+    var expandThumbnailStudio by mutableStateOf(expandThumbnailStudio)
+    var expandCreativeStudio by mutableStateOf(expandCreativeStudio)
+    var expandScriptEditor by mutableStateOf(expandScriptEditor)
+}
+
+private fun buildProjectDetailEditorState(
+    project: com.example.core.network.ProjectDto?,
+    latestScript: com.example.core.network.ScriptDto?,
+    channels: List<CachedYouTubeChannelEntity>
+): ProjectDetailEditorState {
+    val seoMap = project?.seoMetadata.orEmpty()
+    val uploadMap = project?.uploadConfig.orEmpty()
+    val subMap = project?.subtitleStyle.orEmpty()
+    val musicMap = project?.musicConfig.orEmpty()
+    val tagsList = (seoMap["tags"] as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
+    val existingCh = uploadMap["youtube_account_id"]?.toString()?.takeIf { it.isNotBlank() }
+    val defaultCh = existingCh ?: channels.firstOrNull { it.isDefault }?.id ?: channels.firstOrNull()?.id
+    val status = project?.status
+
+    return ProjectDetailEditorState(
+        scriptText = latestScript?.narrationText ?: latestScript?.scriptText ?: "",
+        publishTitle = (seoMap["title"] as? String)?.ifBlank { project?.title } ?: project?.title ?: "",
+        publishDescription = seoMap["description"]?.toString().orEmpty(),
+        publishTagsCsv = tagsList.joinToString(", "),
+        publishPrivacy = uploadMap["privacy_status"]?.toString()?.ifBlank { "private" } ?: "private",
+        selectedChannelId = defaultCh,
+        schedulePublishLater = false,
+        editVoiceProvider = project?.voiceProvider ?: "gemini_tts",
+        editVoiceId = project?.voiceId?.ifBlank { "Charon" } ?: "Charon",
+        editVoiceSpeed = project?.voiceSpeed ?: 1.0,
+        editSubtitlesEnabled = subMap["enabled"] as? Boolean ?: true,
+        editSubtitlePreset = subMap["preset"]?.toString()?.ifBlank { "mrbeast" } ?: "mrbeast",
+        editSubtitlePosition = subMap["position"]?.toString()?.ifBlank { "bottom_safe" } ?: "bottom_safe",
+        editEditingPace = uploadMap["editing_pace"]?.toString()?.ifBlank { "viral_fast" } ?: "viral_fast",
+        editBgmMood = uploadMap["bgm_mood"]?.toString()?.ifBlank { "auto" } ?: "auto",
+        editSfxEnabled = uploadMap["sfx_enabled"] as? Boolean ?: true,
+        editColorGrade = uploadMap["color_grade"]?.toString()?.ifBlank { "vibrant" } ?: "vibrant",
+        editWhisperSync = uploadMap["whisper_sync"] as? Boolean ?: true,
+        editHookBannerEnabled = uploadMap["hook_banner"] as? Boolean ?: true,
+        editWatermarkEnabled = uploadMap["watermark_enabled"] as? Boolean ?: true,
+        editWatermarkText = uploadMap["watermark_text"]?.toString()?.ifBlank { "Yashora Reel Generator" }
+            ?: "Yashora Reel Generator",
+        editWatermarkPosition = uploadMap["watermark_position"]?.toString()?.ifBlank { "top_right" } ?: "top_right",
+        editWatermarkOpacity = (uploadMap["watermark_opacity"] as? Number)?.toDouble()?.coerceIn(0.35, 1.0) ?: 0.92,
+        editWatermarkSize = uploadMap["watermark_size"]?.toString()?.ifBlank { "medium" } ?: "medium",
+        editOutroBrandingEnabled = uploadMap["outro_branding_enabled"] as? Boolean ?: true,
+        editOutroBrandingText = uploadMap["outro_branding_text"]?.toString()?.ifBlank { "Made by Yashora Reel Generator" }
+            ?: "Made by Yashora Reel Generator",
+        editSubscribeCtaEnabled = uploadMap["subscribe_cta_enabled"] as? Boolean ?: false,
+        editCharacterBible = uploadMap["character_bible"]?.toString().orEmpty(),
+        editNarrationVolume = (musicMap["narration_volume"] as? Number)?.toDouble() ?: 1.05,
+        editMusicVolume = (musicMap["music_volume"] as? Number)?.toDouble() ?: 0.16,
+        editSfxVolume = (musicMap["sfx_volume"] as? Number)?.toDouble() ?: 1.0,
+        editDuckingEnabled = musicMap["ducking_enabled"] as? Boolean ?: true,
+        expandPublishCard = status == "ready_for_review",
+        expandThumbnailStudio = false,
+        expandCreativeStudio = false,
+        expandScriptEditor = status == "draft" || status == "awaiting_script_approval"
+    )
 }

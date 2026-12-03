@@ -106,15 +106,27 @@ class StudioRepository(
         language: String? = null,
         defaultQuality: String? = null,
         defaultFormat: String? = null,
-        notificationsEnabled: Boolean? = null
+        notificationsEnabled: Boolean? = null,
+        watermarkEnabled: Boolean? = null
     ) {
         prefsStore.updateAppPreferences(
             darkTheme = darkTheme,
             language = language,
             defaultQuality = defaultQuality,
             defaultFormat = defaultFormat,
-            notificationsEnabled = notificationsEnabled
+            notificationsEnabled = notificationsEnabled,
+            watermarkEnabled = watermarkEnabled
         )
+        if (watermarkEnabled != null && authSession.value != null) {
+            safeApiCall {
+                client.backendApi().updateProfilePreferences(
+                    ProfilePreferencesRequest(
+                        preferences = mapOf("watermark_enabled" to watermarkEnabled)
+                    )
+                )
+                Unit
+            }
+        }
     }
 
     suspend fun updateProviderRouting(
@@ -158,6 +170,10 @@ class StudioRepository(
         val savedVoiceId = (prefs["voice_id"] as? String)?.takeIf { it.isNotBlank() } ?: current.preferredVoiceId
         val savedVoiceSpeed = (prefs["voice_speed"] as? Number)?.toDouble() ?: current.preferredVoiceSpeed
         prefsStore.updateVoiceDefaults(voice, savedVoiceId, savedVoiceSpeed)
+        val savedWatermarkEnabled = prefs["watermark_enabled"] as? Boolean
+        if (savedWatermarkEnabled != null) {
+            prefsStore.updateAppPreferences(watermarkEnabled = savedWatermarkEnabled)
+        }
     }
 
     suspend fun getVoicesCatalog(): Result<List<VoiceCatalogItemDto>> = safeApiCall {

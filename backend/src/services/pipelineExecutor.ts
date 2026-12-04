@@ -15,6 +15,7 @@ import {
 } from './aiProvider.js';
 import {
   downloadAndPersistMedia,
+  findBestMediaForScene,
   gatherSceneMediaCandidates,
   isCartoonOrStylizedIntent,
   rescueUnmatchedSceneMedia,
@@ -924,51 +925,90 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
 
       const batchResults = await Promise.all(
         batch.map(async ({ scene, candidate }) => {
-          const downloaded = await downloadAndPersistMedia({
-            userId: job.user_id,
-            projectId: project.id,
-            sceneId: scene.id,
-            candidate,
-            workDir,
-          });
+          let downloaded: { localFilePath: string; storagePath: string; sha256: string; sizeBytes: number };
+          let activeCandidate = candidate;
+          try {
+            downloaded = await downloadAndPersistMedia({
+              userId: job.user_id,
+              projectId: project.id,
+              sceneId: scene.id,
+              candidate: activeCandidate,
+              workDir,
+            });
+          } catch (dlErr) {
+            console.warn(
+              `[AutoTube Pipeline] Media download failed for scene ${scene.scene_number} (${activeCandidate.provider} / HTTP 404 or dead URL): ${sanitizeErrorMessage(dlErr)}. Attempting rescue search & AI generation fallback.`
+            );
+            const rescued = await findBestMediaForScene({
+              userId: job.user_id,
+              projectId: project.id,
+              sceneId: scene.id,
+              narration: scene.narration,
+              visualDescription: scene.visual_description,
+              primaryKeyword: scene.primary_keyword,
+              alternativeKeywords: Array.isArray(scene.search_keywords) ? scene.search_keywords.map(String) : [],
+              preferredType: scene.media_type_preference === 'image' ? 'image' : 'video',
+              targetDurationSec: Number(scene.duration || 5),
+              format: project.format,
+              usedExternalIds,
+              mediaSourceMode,
+              customMediaUrl: null,
+              niche: project.niche,
+              contentStyle: project.content_style,
+              characterBible,
+            });
+            if (rescued) {
+              activeCandidate = rescued;
+              usedExternalIds.add(rescued.externalId);
+              downloaded = await downloadAndPersistMedia({
+                userId: job.user_id,
+                projectId: project.id,
+                sceneId: scene.id,
+                candidate: activeCandidate,
+                workDir,
+              });
+            } else {
+              throw dlErr;
+            }
+          }
 
           await supabase.from('media_assets').insert({
             user_id: job.user_id,
             project_id: project.id,
             scene_id: scene.id,
-            provider: candidate.provider,
-            external_id: candidate.externalId,
-            original_url: candidate.originalUrl,
-            download_url: candidate.downloadUrl,
+            provider: activeCandidate.provider,
+            external_id: activeCandidate.externalId,
+            original_url: activeCandidate.originalUrl,
+            download_url: activeCandidate.downloadUrl,
             storage_path: downloaded.storagePath || null,
             sha256_hash: downloaded.sha256,
             file_size_bytes: downloaded.sizeBytes,
             license_metadata: {
-              ...(candidate.licenseMetadata || {}),
-              ...(candidate.previewImageUrl ? { preview_image_url: candidate.previewImageUrl } : {}),
+              ...(activeCandidate.licenseMetadata || {}),
+              ...(activeCandidate.previewImageUrl ? { preview_image_url: activeCandidate.previewImageUrl } : {}),
             },
-            author_name: candidate.authorName,
-            media_type: candidate.mediaType,
-            duration: candidate.durationSec,
-            resolution: `${candidate.width}x${candidate.height}`,
-            width: candidate.width,
-            height: candidate.height,
-            relevance_score: candidate.relevanceScore,
-            is_fallback: candidate.isFallback,
+            author_name: activeCandidate.authorName,
+            media_type: activeCandidate.mediaType,
+            duration: activeCandidate.durationSec,
+            resolution: `${activeCandidate.width}x${activeCandidate.height}`,
+            width: activeCandidate.width,
+            height: activeCandidate.height,
+            relevance_score: activeCandidate.relevanceScore,
+            is_fallback: activeCandidate.isFallback,
           });
 
           await supabase
             .from('scenes')
             .update({
-              status: candidate.isFallback ? 'fallback_image' : 'downloaded',
-              fallback_used: candidate.isFallback,
+              status: activeCandidate.isFallback ? 'fallback_image' : 'downloaded',
+              fallback_used: activeCandidate.isFallback,
             })
             .eq('id', scene.id);
 
           return {
             sceneNumber: scene.scene_number,
             localMediaPath: downloaded.localFilePath,
-            mediaType: candidate.mediaType,
+            mediaType: activeCandidate.mediaType,
             durationSec: Number(scene.duration || 5),
             subtitleText: scene.subtitle_text || scene.narration,
             transition: scene.transition || 'fade',

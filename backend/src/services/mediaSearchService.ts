@@ -1095,6 +1095,61 @@ async function searchNasaImages(query: string): Promise<MediaCandidate[]> {
 }
 
 /**
+ * Open-Source (No API Key): The Metropolitan Museum of Art Open Access API (world-class public domain art & historical artifacts)
+ */
+async function searchMetMuseumImages(query: string): Promise<MediaCandidate[]> {
+  const searchUrl = `https://collectionapi.metmuseum.org/public/collection/v1/search?q=${encodeURIComponent(query)}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(searchUrl, { signal: controller.signal }).catch(() => null);
+    if (!res?.ok) return [];
+
+    const searchData = (await res.json()) as { objectIDs?: number[] };
+    const objectIDs = (searchData.objectIDs || []).slice(0, 4);
+    if (objectIDs.length === 0) return [];
+
+    const candidates: MediaCandidate[] = [];
+    for (const objectID of objectIDs) {
+      const objUrl = `https://collectionapi.metmuseum.org/public/collection/v1/objects/${objectID}`;
+      const objRes = await fetch(objUrl, { signal: controller.signal }).catch(() => null);
+      if (!objRes?.ok) continue;
+
+      const objData = (await objRes.json()) as {
+        objectID?: number;
+        title?: string;
+        artistDisplayName?: string;
+        primaryImage?: string;
+        primaryImageSmall?: string;
+        medium?: string;
+        culture?: string;
+      };
+
+      const imageUrl = objData.primaryImage || objData.primaryImageSmall;
+      if (!imageUrl || !imageUrl.startsWith('https://')) continue;
+
+      candidates.push({
+        provider: 'met_museum' as const,
+        externalId: `met-${objData.objectID || objectID}`,
+        mediaType: 'image' as const,
+        originalUrl: `https://www.metmuseum.org/art/collection/search/${objData.objectID || objectID}`,
+        downloadUrl: imageUrl,
+        width: 1280,
+        height: 720,
+        durationSec: 0,
+        titleOrTags: `${objData.title || ''} ${objData.artistDisplayName || ''} ${objData.medium || ''} ${objData.culture || ''}`.trim(),
+        authorName: objData.artistDisplayName || 'The Metropolitan Museum of Art',
+        licenseMetadata: { source: 'Metropolitan Museum of Art', license: 'Open Access / Public Domain', attributionRequired: false },
+      });
+    }
+
+    return candidates;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
  * Open-Source (No API Key): Internet Archive Public Domain / Creative Commons MP4 clips
  */
 async function searchInternetArchiveVideos(query: string): Promise<MediaCandidate[]> {
@@ -1290,6 +1345,7 @@ export async function gatherSceneMediaCandidates(
         queries.push(searchWikimediaCommonsImages(kw));
         if (!cartoonIntent) {
           queries.push(searchNasaImages(kw));
+          queries.push(searchMetMuseumImages(kw));
         }
       }
       const batches = await Promise.all(queries);
@@ -1415,6 +1471,10 @@ export async function searchReplacementCandidatesForScene(params: {
     if (allowProvider('nasa')) {
       sourcesQueried.push('NASA');
       tasks.push(searchNasaImages(cleanQuery));
+    }
+    if (allowProvider('met_museum') || allowProvider('nasa')) {
+      sourcesQueried.push('Met Museum');
+      tasks.push(searchMetMuseumImages(cleanQuery));
     }
   }
   if (useOpenSource && allowVideo && allowProvider('wikimedia')) {

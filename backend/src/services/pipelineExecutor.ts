@@ -803,7 +803,21 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       candidates: ScoredMediaCandidate[];
     }> = [];
     for (let b = 0; b < pendingSearchTasks.length; b += 3) {
+      if (b > 0) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
       const batch = pendingSearchTasks.slice(b, b + 3);
+      if (pendingSearchTasks.length > 6) {
+        const searchPct = Math.min(40, 38 + Math.round((b / pendingSearchTasks.length) * 2));
+        await updateJobStage(
+          job.id,
+          project.id,
+          'searching_media',
+          searchPct,
+          `Finding visuals for scenes ${b + 1}-${Math.min(pendingSearchTasks.length, b + batch.length)} of ${pendingSearchTasks.length}`,
+          completedStages
+        );
+      }
       const gatheredBatch = await Promise.all(
         batch.map(async (item) => ({
           ...item,
@@ -856,6 +870,19 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
             lexicalScore: c.relevanceScore,
           })),
         })),
+        onBatchProgress: async (batchIdx, totalBatches) => {
+          if (totalBatches > 1) {
+            const verifyPct = Math.min(43, 41 + Math.round(((batchIdx - 1) / totalBatches) * 2));
+            await updateJobStage(
+              job.id,
+              project.id,
+              'searching_media',
+              verifyPct,
+              `Verifying visual match (batch ${batchIdx} of ${totalBatches})`,
+              completedStages
+            );
+          }
+        },
       });
 
       for (const { scene, searchInput, candidates } of scenesToVerify) {

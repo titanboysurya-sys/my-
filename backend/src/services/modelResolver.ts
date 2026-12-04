@@ -102,6 +102,7 @@ export function rankGroqChatModels(
     if (llamaMatch) {
       const ver = Number(llamaMatch[1]) + Number(llamaMatch[2] || 0) / 10;
       score += Math.round(ver * 12); // llama-4 -> 48, llama-3.3 -> 40, llama-3.1 -> 37
+      if (lower.includes('scout')) score += 34; // 30K TPM free tier — best rate-limit resilience!
       if (lower.includes('maverick')) score += 12;
       if (lower.includes('versatile')) score += 10;
       if (lower.includes('instruct')) score += 5;

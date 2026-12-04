@@ -30,6 +30,14 @@ import {
   rankGroqChatModels,
 } from '../src/services/modelResolver.js';
 import {
+  GroqRateLimitTracker,
+  computeSafeMaxTokensForGroq,
+  estimateTokenCount,
+  isGroqDailyLimitError,
+  parseGroqDurationMs,
+  parseWaitMsFromErrorBody,
+} from '../src/services/groqRateLimiter.js';
+import {
   buildAiVisualSearchQuery,
   isCartoonOrStylizedIntent,
   scoreMediaCandidate,
@@ -1641,6 +1649,185 @@ test('Long 1000-word (5-10 min) scripts chunk into full verbatim scenes with no 
   assert.ok(ttsChunks.every((c) => c.length <= 1600), 'Every TTS chunk must stay within the 1600-char safety budget');
   assert.equal(ttsChunks.join(' '), longScript, 'Joined TTS chunks must preserve 100% of narration');
 });
+
+test('Groq TPM governor prevents HTTP 413/429 storms and processes 500-word Hindi scripts in compact small chunks', async () => {
+  // 1. Duration parsing for Groq headers and error bodies
+  assert.equal(parseGroqDurationMs('12'), 12000);
+  assert.equal(parseGroqDurationMs('7.66s'), 7660);
+  assert.equal(parseGroqDurationMs('1m12.5s'), 72500);
+  assert.equal(parseGroqDurationMs('450ms'), 450);
+  assert.equal(
+    parseWaitMsFromErrorBody('Rate limit reached for model qwen. Please try again in 8.42s.'),
+    8420
+  );
+  assert.equal(isGroqDailyLimitError('Rate limit reached on tokens per day (TPD): Limit 100000'), true);
+  assert.equal(isGroqDailyLimitError('Rate limit reached on tokens per minute (TPM): Limit 6000'), false);
+
+  // 2. Dynamic max_tokens cap keeps prompt + max_tokens strictly under 6K/8K TPM (preventing HTTP 413!)
+  const safeForGptOss20b = computeSafeMaxTokensForGroq('openai/gpt-oss-20b', 1800, 8192);
+  assert.ok(1800 + safeForGptOss20b < 8000, `Expected 1800 + ${safeForGptOss20b} < 8000 TPM`);
+  const safeForQwen = computeSafeMaxTokensForGroq('qwen/qwen3.8-27b', 1600, 4096);
+  assert.ok(1600 + safeForQwen < 6000, `Expected 1600 + ${safeForQwen} < 6000 TPM`);
+  assert.ok(
+    estimateTokenCount('भारत के इतिहास में एक अद्भुत वैज्ञानिक खोज ने दुनिया बदल दी।') >
+      estimateTokenCount('A short English sentence.'),
+    'Devanagari text must receive higher conservative token estimate than short ASCII'
+  );
+
+  // 3. Per-model proactive TPM rotation and 413/429 cooldown handling
+  const tracker = new GroqRateLimitTracker(0);
+  const models = ['openai/gpt-oss-120b', 'meta-llama/llama-4-scout-17b-16e-instruct', 'llama-3.3-70b-versatile'];
+  const now = 1_700_000_000_000;
+
+  // Record low remaining tokens on model 0 -> governor must proactively rotate to healthy model 1!
+  tracker.recordResponseHeaders(
+    'gsk_test_key',
+    models[0],
+    new Headers({
+      'x-ratelimit-limit-tokens': '8000',
+      'x-ratelimit-remaining-tokens': '600',
+      'x-ratelimit-reset-tokens': '14s',
+    }),
+    now
+  );
+  const picked = tracker.pickBestModel('gsk_test_key', models, 2000, new Set(), now);
+  assert.ok(picked !== null);
+  assert.equal(picked.model, 'meta-llama/llama-4-scout-17b-16e-instruct');
+  assert.equal(picked.waitMs, 0);
+
+  // Record 429 on model 1 and 413 on model 2 -> governor returns exact shortest cooldown wait instead of hammering!
+  tracker.recordRateLimitHit(
+    'gsk_test_key',
+    models[1],
+    429,
+    new Headers({ 'retry-after': '9' }),
+    'Rate limit reached on tokens per minute (TPM). Please try again in 9s.',
+    now
+  );
+  tracker.recordRateLimitHit(
+    'gsk_test_key',
+    models[2],
+    413,
+    new Headers(),
+    'Request too large for model. Limit 6000, Requested 8900',
+    now
+  );
+  const waitingPick = tracker.pickBestModel('gsk_test_key', models, 2000, new Set(), now);
+  assert.ok(waitingPick !== null);
+  assert.equal(waitingPick.reason, 'cooldown_wait');
+  assert.ok(waitingPick.waitMs >= 2000, `Expected cooldown wait >= 2000ms, got ${waitingPick.waitMs}`);
+
+  // 4. Live ranking prioritizes 30K TPM Llama 4 Scout when active alongside other models
+  const rankedLive = rankGroqChatModels(
+    [
+      { id: 'openai/gpt-oss-120b', active: true },
+      { id: 'qwen/qwen3.8-27b', active: true },
+      { id: 'meta-llama/llama-4-scout-17b-16e-instruct', active: true },
+      { id: 'llama-3.3-70b-versatile', active: true },
+    ],
+    'auto'
+  );
+  assert.equal(rankedLive[0], 'meta-llama/llama-4-scout-17b-16e-instruct');
+  assert.equal(rankedLive[1], 'llama-3.3-70b-versatile');
+
+  // 5. 500-word Hindi script on Groq uses small <=6-beat chunks, bounded maxOutputTokens, and splits on chunk error
+  const hindiParagraph =
+    'एक छोटे से पहाड़ी गांव में रहने वाले आरव ने एक दिन जंगल के बीच एक पुराना चमकता हुआ नक्शा खोज निकाला। ' +
+    'उस नक्शे पर एक रहस्यमयी झील और सदियों पुराने मंदिर का रास्ता साफ-साफ बना हुआ था। ' +
+    'गांव के बुजुर्गों ने चेतावनी दी कि रात के समय उस घाटी में तेज बर्फीली हवा और कोहरा छा जाता है। ' +
+    'लेकिन आरव ने हार नहीं मानी और अपनी टॉर्च, रस्सी और डायरी लेकर सुबह सवेरे सफर पर निकल पड़ा। ' +
+    'रास्ते में टूटे हुए लकड़ी के पुल और गहरी नदी को पार करते हुए उसने हर सुराग को ध्यान से परखा। ';
+  const hindi500Words = Array.from({ length: 6 }, () => hindiParagraph.trim()).join(' ').trim();
+  assert.ok(hindi500Words.split(/\s+/).length >= 480, 'Test Hindi script should be ~500 words');
+
+  const observedBeatCounts: number[] = [];
+  const observedMaxTokens: number[] = [];
+  let simulatedOneFailure = false;
+
+  const mockGroqAi: AIProviderClient = {
+    name: 'groq',
+    async generateJson<T>(_sys: string, userPrompt: string, options?: { maxOutputTokens?: number }): Promise<T> {
+      const parsed = JSON.parse(userPrompt) as {
+        beats?: Array<{ beatNumber: number; spokenText: string }>;
+        scenes?: Array<{ sceneNumber: number }>;
+      };
+      if (options?.maxOutputTokens) {
+        observedMaxTokens.push(options.maxOutputTokens);
+      }
+      if (Array.isArray(parsed.beats)) {
+        observedBeatCounts.push(parsed.beats.length);
+        // Simulate one transient chunk failure on a 6-beat chunk -> must split into 3+3 micro-beats!
+        if (!simulatedOneFailure && parsed.beats.length >= 4) {
+          simulatedOneFailure = true;
+          throw new Error('Simulated transient Groq chunk error');
+        }
+        return {
+          scenes: parsed.beats.map((b) => ({
+            beatNumber: b.beatNumber,
+            visualDescription: `Mountain boy exploring ancient glowing map beat ${b.beatNumber}`,
+            primaryKeyword: `mountain explorer map ${b.beatNumber}`,
+            alternativeKeywords: [`forest trail lantern ${b.beatNumber}`, `ancient stone temple ${b.beatNumber}`],
+            mediaTypePreference: 'video',
+            transition: 'slide_left',
+          })),
+        } as T;
+      }
+      return {
+        decisions: (parsed.scenes || []).map((s) => ({
+          sceneNumber: s.sceneNumber,
+          selectedIdx: 0,
+          confidence: 88,
+        })),
+      } as T;
+    },
+  };
+
+  const groqScenes = await generateSceneBreakdownWithAI(mockGroqAi, {
+    narrationText: hindi500Words,
+    topic: 'रहस्यमयी नक्शे की खोज',
+    niche: 'Storytelling',
+    language: 'hi',
+    durationSeconds: 220,
+    format: '9:16',
+    editingPace: 'balanced',
+  });
+
+  assert.ok(groqScenes.length >= 25, `Expected >= 25 scenes for 500-word Hindi script, got ${groqScenes.length}`);
+  assert.ok(
+    observedBeatCounts.every((c) => c <= 6),
+    `Every Groq scene chunk must have <= 6 beats to stay safely under 6K TPM, got ${JSON.stringify(observedBeatCounts)}`
+  );
+  assert.ok(
+    observedBeatCounts.some((c) => c <= 3),
+    'Transient chunk failure must automatically halve the chunk into <=3-beat micro-chunks'
+  );
+  assert.ok(
+    observedMaxTokens.every((t) => t <= 1800),
+    `Groq scene chunks must cap maxOutputTokens <= 1800 (never 8192!), got ${JSON.stringify(observedMaxTokens)}`
+  );
+  assert.equal(groqScenes.map((s) => s.narration).join(' '), hindi500Words);
+
+  // Verify visual verification on Groq uses small 6-scene batches (18 scenes -> 3 batches of 6)
+  let groqVerifyBatches = 0;
+  const verifyDecisions = await verifySceneVisualMatchesWithAI(mockGroqAi, {
+    topic: 'रहस्यमयी नक्शे की खोज',
+    niche: 'Storytelling',
+    isCartoon: false,
+    scenes: groqScenes.slice(0, 18).map((s) => ({
+      sceneNumber: s.sceneNumber,
+      narration: s.narration,
+      visualDescription: s.visualDescription,
+      primaryKeyword: s.primaryKeyword,
+      candidates: [{ idx: 0, mediaType: 'video', provider: 'pexels', description: 'mountain forest trail', lexicalScore: 0.8 }],
+    })),
+    onBatchProgress: () => {
+      groqVerifyBatches++;
+    },
+  });
+  assert.equal(verifyDecisions.size, 18);
+  assert.equal(groqVerifyBatches, 3, '18 scenes on Groq must be verified in 3 compact batches of 6');
+});
+
 
 
 

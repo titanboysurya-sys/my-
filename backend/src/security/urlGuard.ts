@@ -8,6 +8,7 @@ const ALLOWED_MEDIA_HOST_SUFFIXES = [
   'wikimedia.org',
   'wikipedia.org',
   'nasa.gov',
+  'metmuseum.org',
   'archive.org',
   'openverse.org',
   'lexica.art',

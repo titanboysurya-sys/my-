@@ -22,6 +22,12 @@ import {
   resolveActiveGeminiTextModels,
   resolveActiveGroqModels,
 } from './modelResolver.js';
+import {
+  computeSafeMaxTokensForGroq,
+  estimateTokenCount,
+  isGroqReasoningModel,
+  sharedGroqRateLimiter,
+} from './groqRateLimiter.js';
 
 export type LLMProviderName = 'gemini' | 'groq' | 'openai_compatible';
 
@@ -84,9 +90,17 @@ export interface GeneratedSeoMetadata {
   thumbnailVisualPrompt: string;
 }
 
+export interface GenerateJsonOptions {
+  maxOutputTokens?: number;
+}
+
 export interface AIProviderClient {
   readonly name: string;
-  generateJson<T>(systemPrompt: string, userPrompt: string): Promise<T>;
+  generateJson<T>(
+    systemPrompt: string,
+    userPrompt: string,
+    options?: GenerateJsonOptions
+  ): Promise<T>;
 }
 
 const NICHE_RSS_FEEDS: Record<string, string[]> = {
@@ -195,10 +209,17 @@ class GeminiAIProvider implements AIProviderClient {
     this.preferredModel = clean && clean.toLowerCase() !== 'auto' ? clean : undefined;
   }
 
-  async generateJson<T>(systemPrompt: string, userPrompt: string): Promise<T> {
+  async generateJson<T>(
+    systemPrompt: string,
+    userPrompt: string,
+    options?: GenerateJsonOptions
+  ): Promise<T> {
     const candidates = (
       await resolveActiveGeminiTextModels(this.apiKey, this.preferredModel)
     ).slice(0, 4);
+    const maxOutputTokens = options?.maxOutputTokens
+      ? Math.min(8192, Math.max(512, options.maxOutputTokens))
+      : 8192;
     const errors: string[] = [];
     let sawRateLimit = false;
 
@@ -216,7 +237,7 @@ class GeminiAIProvider implements AIProviderClient {
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
           generationConfig: {
             temperature: 0.7,
-            maxOutputTokens: 8192,
+            maxOutputTokens,
             responseMimeType: 'application/json',
           },
         }),
@@ -284,7 +305,14 @@ class OpenAICompatibleProvider implements AIProviderClient {
     this.model = model;
   }
 
-  async generateJson<T>(systemPrompt: string, userPrompt: string): Promise<T> {
+  async generateJson<T>(
+    systemPrompt: string,
+    userPrompt: string,
+    options?: GenerateJsonOptions
+  ): Promise<T> {
+    const maxTokens = options?.maxOutputTokens
+      ? Math.min(8192, Math.max(512, options.maxOutputTokens))
+      : 4096;
     const res = await fetch(`${this.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -294,7 +322,7 @@ class OpenAICompatibleProvider implements AIProviderClient {
       body: JSON.stringify({
         model: this.model,
         temperature: 0.7,
-        max_tokens: 8192,
+        max_tokens: maxTokens,
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: systemPrompt },
@@ -324,7 +352,7 @@ class OpenAICompatibleProvider implements AIProviderClient {
   }
 }
 
-class GroqAIProvider implements AIProviderClient {
+export class GroqAIProvider implements AIProviderClient {
   readonly name = 'groq';
   private readonly preference: string;
 
@@ -336,20 +364,24 @@ class GroqAIProvider implements AIProviderClient {
     model: string,
     systemPrompt: string,
     userPrompt: string,
-    useJsonObjectFormat: boolean
+    opts: { useJsonObjectFormat: boolean; maxTokens: number; useLowReasoning: boolean }
   ): Promise<Response> {
     const body: Record<string, unknown> = {
       model,
-      temperature: 0.7,
-      max_tokens: 8192,
+      temperature: 0.65,
+      max_tokens: opts.maxTokens,
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
       ],
     };
-    if (useJsonObjectFormat) {
+    if (opts.useJsonObjectFormat) {
       body.response_format = { type: 'json_object' };
     }
+    if (opts.useLowReasoning) {
+      body.reasoning_effort = 'low';
+    }
+    sharedGroqRateLimiter.markRequestStarted(this.apiKey, model);
     return fetch(`${GROQ_BASE_URL}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -360,20 +392,88 @@ class GroqAIProvider implements AIProviderClient {
     });
   }
 
-  async generateJson<T>(systemPrompt: string, userPrompt: string): Promise<T> {
+  async generateJson<T>(
+    systemPrompt: string,
+    userPrompt: string,
+    options?: GenerateJsonOptions
+  ): Promise<T> {
     const ensuredSystem = /json/i.test(systemPrompt)
       ? systemPrompt
       : `${systemPrompt}\nReturn strictly valid JSON.`;
-    const candidates = (await resolveActiveGroqModels(this.apiKey, this.preference)).slice(0, 5);
+    const candidates = (await resolveActiveGroqModels(this.apiKey, this.preference)).slice(0, 8);
+    const estimatedInputTokens = estimateTokenCount(ensuredSystem) + estimateTokenCount(userPrompt);
+    const requestedMaxTokens = options?.maxOutputTokens
+      ? Math.min(4096, Math.max(500, options.maxOutputTokens))
+      : 2048;
+    const estimatedTotalTokens = estimatedInputTokens + Math.min(requestedMaxTokens, 1600);
+
     const errors: string[] = [];
+    const excludedModels = new Set<string>();
+    const transientRateLimitedModels = new Set<string>();
     let sawRateLimit = false;
+    let cooldownWaits = 0;
+    const maxCooldownWaits = 2;
+    const maxAttempts = Math.max(candidates.length + 3, 10);
 
-    for (let i = 0; i < candidates.length; i++) {
-      const model = candidates[i];
-      let res = await this.requestGroqChat(model, ensuredSystem, userPrompt, true);
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let selection = sharedGroqRateLimiter.pickBestModel(
+        this.apiKey,
+        candidates,
+        estimatedTotalTokens,
+        excludedModels
+      );
 
-      // Some newly launched models occasionally reject strict response_format or fail json_validate_failed;
-      // retry once without response_format and parse JSON cleanly before moving to the next model.
+      // If every model tried so far only hit short-term TPM/RPM cooldown (not daily limit),
+      // unlock those transient models so we can wait cleanly for the earliest token refill window.
+      if (!selection && transientRateLimitedModels.size > 0 && cooldownWaits < maxCooldownWaits) {
+        for (const m of transientRateLimitedModels) {
+          excludedModels.delete(m);
+        }
+        transientRateLimitedModels.clear();
+        selection = sharedGroqRateLimiter.pickBestModel(
+          this.apiKey,
+          candidates,
+          estimatedTotalTokens,
+          excludedModels
+        );
+      }
+
+      if (!selection) {
+        break;
+      }
+
+      if (selection.waitMs > 0) {
+        if (selection.reason === 'cooldown_wait') {
+          if (selection.waitMs > 42_000 || cooldownWaits >= maxCooldownWaits) {
+            sawRateLimit = true;
+            break;
+          }
+          cooldownWaits++;
+          console.warn(
+            `[AutoTube AI] Groq TPM pacing: waiting ${(selection.waitMs / 1000).toFixed(1)}s for "${selection.model}" bucket refill...`
+          );
+        }
+        await new Promise((r) => setTimeout(r, selection.waitMs));
+      }
+
+      const model = selection.model;
+      const safeMaxTokens = computeSafeMaxTokensForGroq(
+        model,
+        estimatedInputTokens,
+        requestedMaxTokens,
+        sharedGroqRateLimiter.getKnownTpmLimit(this.apiKey, model)
+      );
+      let useJsonFormat = true;
+      let useLowReasoning = isGroqReasoningModel(model);
+
+      let res = await this.requestGroqChat(model, ensuredSystem, userPrompt, {
+        useJsonObjectFormat: useJsonFormat,
+        maxTokens: safeMaxTokens,
+        useLowReasoning,
+      });
+      sharedGroqRateLimiter.recordResponseHeaders(this.apiKey, model, res.headers);
+
+      // Handle 400 quirks (unsupported reasoning_effort, strict json_validate_failed, or retired model)
       if (res.status === 400) {
         const firstErr = await res.text().catch(() => '');
         if (isModelRetiredOrUnsupportedError(res.status, firstErr)) {
@@ -381,14 +481,34 @@ class GroqAIProvider implements AIProviderClient {
             `[AutoTube AI] Groq model "${model}" retired/decommissioned; auto-switching to next active model.`
           );
           markGroqModelRetired(this.apiKey, model);
+          excludedModels.add(model);
           errors.push(`${model}: retired (${res.status})`);
           continue;
         }
-        if (/json_validate_failed|response_format/i.test(firstErr)) {
-          res = await this.requestGroqChat(model, ensuredSystem, userPrompt, false);
-        } else {
-          errors.push(`${model}: HTTP 400 (${sanitizeErrorMessage(firstErr)})`);
-          continue;
+        if (/reasoning_effort/i.test(firstErr) && useLowReasoning) {
+          useLowReasoning = false;
+          res = await this.requestGroqChat(model, ensuredSystem, userPrompt, {
+            useJsonObjectFormat: useJsonFormat,
+            maxTokens: safeMaxTokens,
+            useLowReasoning: false,
+          });
+          sharedGroqRateLimiter.recordResponseHeaders(this.apiKey, model, res.headers);
+        }
+        if (res.status === 400) {
+          const secondErr = await res.text().catch(() => firstErr);
+          if (/json_validate_failed|response_format/i.test(secondErr)) {
+            useJsonFormat = false;
+            res = await this.requestGroqChat(model, ensuredSystem, userPrompt, {
+              useJsonObjectFormat: false,
+              maxTokens: safeMaxTokens,
+              useLowReasoning,
+            });
+            sharedGroqRateLimiter.recordResponseHeaders(this.apiKey, model, res.headers);
+          } else {
+            excludedModels.add(model);
+            errors.push(`${model}: HTTP 400 (${sanitizeErrorMessage(secondErr)})`);
+            continue;
+          }
         }
       }
 
@@ -398,12 +518,14 @@ class GroqAIProvider implements AIProviderClient {
         };
         const rawText = data.choices?.[0]?.message?.content;
         if (!rawText) {
+          excludedModels.add(model);
           errors.push(`${model}: empty completion`);
           continue;
         }
         try {
           return parseJsonLoose<T>(rawText);
         } catch {
+          excludedModels.add(model);
           errors.push(`${model}: malformed JSON output`);
           continue;
         }
@@ -419,40 +541,41 @@ class GroqAIProvider implements AIProviderClient {
           `[AutoTube AI] Groq model "${model}" retired/unavailable (${res.status}); auto-switching to next active model.`
         );
         markGroqModelRetired(this.apiKey, model);
+        excludedModels.add(model);
         errors.push(`${model}: retired (${res.status})`);
+        continue;
+      }
+
+      if (res.status === 413) {
+        sawRateLimit = true;
+        sharedGroqRateLimiter.recordRateLimitHit(this.apiKey, model, 413, res.headers, errText);
+        excludedModels.add(model);
+        errors.push(`${model}: HTTP 413 (request exceeded model TPM ceiling)`);
+        console.warn(
+          `[AutoTube AI] Groq model "${model}" returned HTTP 413 (TPM ceiling); switching to higher-TPM model.`
+        );
         continue;
       }
 
       if (res.status === 429) {
         sawRateLimit = true;
-        errors.push(`${model}: HTTP 429`);
-        // Retry once after 1.5s backoff before moving to next model
-        await new Promise((r) => setTimeout(r, 1500));
-        const retryRes = await this.requestGroqChat(model, ensuredSystem, userPrompt, true);
-        if (retryRes.ok) {
-          const data = (await retryRes.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          };
-          const rawText = data.choices?.[0]?.message?.content;
-          if (rawText) {
-            try {
-              return parseJsonLoose<T>(rawText);
-            } catch {
-              // ignore malformed json on retry
-            }
-          }
+        const hit = sharedGroqRateLimiter.recordRateLimitHit(
+          this.apiKey,
+          model,
+          429,
+          res.headers,
+          errText
+        );
+        excludedModels.add(model);
+        if (!hit.isDaily) {
+          transientRateLimitedModels.add(model);
         }
-        if (i + 1 < candidates.length) {
-          continue;
-        }
-        throw new Error('Groq API quota or rate limit exceeded (HTTP 429).');
-      }
-
-      errors.push(`${model}: HTTP ${res.status} (${sanitizeErrorMessage(errText)})`);
-      if (i + 1 < candidates.length) {
+        errors.push(`${model}: HTTP 429 (${hit.isDaily ? 'daily' : `${Math.round(hit.waitMs / 1000)}s cooldown`})`);
         continue;
       }
-      throw new Error(`Groq request failed (${res.status}): ${sanitizeErrorMessage(errText)}`);
+
+      excludedModels.add(model);
+      errors.push(`${model}: HTTP ${res.status} (${sanitizeErrorMessage(errText)})`);
     }
 
     if (sawRateLimit) {
@@ -466,6 +589,8 @@ export function isFailoverEligibleError(err: unknown): boolean {
   const msg = sanitizeErrorMessage(err).toLowerCase();
   return (
     msg.includes('429') ||
+    msg.includes('413') ||
+    msg.includes('too large') ||
     msg.includes('quota') ||
     msg.includes('rate limit') ||
     msg.includes('resource_exhausted') ||
@@ -495,12 +620,16 @@ export class FallbackAIProvider implements AIProviderClient {
     this.name = providers.map((p) => p.name).join('>');
   }
 
-  async generateJson<T>(systemPrompt: string, userPrompt: string): Promise<T> {
+  async generateJson<T>(
+    systemPrompt: string,
+    userPrompt: string,
+    options?: GenerateJsonOptions
+  ): Promise<T> {
     const errors: string[] = [];
     for (let i = 0; i < this.providers.length; i++) {
       const provider = this.providers[i];
       try {
-        return await provider.generateJson<T>(systemPrompt, userPrompt);
+        return await provider.generateJson<T>(systemPrompt, userPrompt, options);
       } catch (err) {
         const msg = sanitizeErrorMessage(err);
         errors.push(`${provider.name}: ${msg}`);
@@ -733,7 +862,11 @@ Never invent breaking news, statistics, or dates. When source headlines are supp
     },
   });
 
-  const result = await ai.generateJson<{ suggestions: TopicSuggestion[] }>(systemPrompt, userPrompt);
+  const result = await ai.generateJson<{ suggestions: TopicSuggestion[] }>(
+    systemPrompt,
+    userPrompt,
+    { maxOutputTokens: 1600 }
+  );
   return {
     suggestions: Array.isArray(result.suggestions) ? result.suggestions : [],
     verifiedReferences: rssItems,
@@ -817,12 +950,13 @@ Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} w
     },
   });
 
+  const scriptMaxOutputTokens = Math.min(4096, Math.max(1800, Math.round(words.max * 4.5)));
   const raw = await ai.generateJson<
     Omit<GeneratedScript, 'wordCount'> & {
       voiceoverScript?: string;
       videoVisualInstructions?: string;
     }
-  >(systemPrompt, userPrompt);
+  >(systemPrompt, userPrompt, { maxOutputTokens: scriptMaxOutputTokens });
 
   // Independently parse each section using explicit delimiters so visual instructions never leak into TTS audio
   const parsedFromFull = parseDelimitedScriptSections(raw.fullScript || '');
@@ -1358,8 +1492,10 @@ export async function generateSceneBreakdownWithAI(
   const targets = computeScenePlanTargets(spokenWordsCount, params.durationSeconds, pace);
   const lang = resolveLanguageMeta(params.language);
 
-  // Pre-segment the entire script into complete, verbatim semantic beats (sentence/clause-safe)
-  // and plan in bounded ~14-beat chunks so 1000-word / 5-15 minute scripts NEVER truncate at ~13 clips!
+  const isGroqChain = ai.name.toLowerCase().includes('groq');
+  // Pre-segment the entire script into complete, verbatim semantic beats (sentence/clause-safe).
+  // For Groq (6K-12K free-tier TPM), use compact 6-beat / 95-word chunks so EVERY single chunk
+  // stays well below the 6K TPM ceiling (zero HTTP 413 / 429 bursts even on 500-2000 word Hindi scripts!).
   const semanticBeats = splitScriptIntoSemanticBeats(
     cleanScript,
     targets.targetWordsPerBeat,
@@ -1369,86 +1505,140 @@ export async function generateSceneBreakdownWithAI(
   if (semanticBeats.length === 0) {
     throw new Error('Scene breakdown produced zero scenes.');
   }
-  const chunks = groupBeatsIntoPlanningChunks(semanticBeats, 14, 210);
+  const chunks = isGroqChain
+    ? groupBeatsIntoPlanningChunks(semanticBeats, 6, 95)
+    : groupBeatsIntoPlanningChunks(semanticBeats, 12, 185);
 
   const characterRule = characterBible
-    ? `\n5. CHARACTER CONSISTENCY LOCK (MANDATORY): Whenever the main character appears, keep their EXACT appearance, clothing, age, colors, and art style from characterBible ("${characterBible}") consistent across EVERY scene's visualDescription and primaryKeyword, and use mediaTypePreference: "image".`
+    ? `\n5. CHARACTER LOCK: Keep exact appearance/style from characterBible ("${characterBible.slice(0, 180)}") in visualDescription & primaryKeyword, with mediaTypePreference:"image".`
     : '';
 
-  const systemPrompt = `You are a precision documentary & YouTube visual director matching EVERY spoken voiceover beat 1-to-1 with the EXACT literal visual that belongs on screen while those words are spoken.
+  const systemPrompt = `You are a YouTube visual director matching EVERY spoken beat 1-to-1 with a literal English visual search plan.
 RULES:
-1. STRICT 1:1 BEAT COVERAGE (MANDATORY): You are given an ordered list of numbered spoken beats (beats[].beatNumber & beats[].spokenText). You MUST return EXACTLY ONE scene object in scenes[] for EVERY SINGLE beatNumber in order — NEVER skip, merge, drop, summarize, or stop early!
-2. CONTEXT-AWARE LITERAL VISUALS (NO BROKEN FRAGMENTS):
-   - Read previousStoryContext, all beats in this chunk, and upcomingContext together so pronouns ("he", "she", "it", "they", "वह", "उसने") and ongoing action ALWAYS depict the true concrete subject (e.g. if the story is about a school bus driver escaping a wildfire, "he kept driving through smoke" MUST depict "school bus driving through wildfire smoke", NOT a generic man!).
-   - Every scene's visualDescription, primaryKeyword (2-4 concrete English words), and 2 distinct alternativeKeywords MUST literally depict what is spoken in THAT exact beat — NEVER repeat the exact same generic primaryKeyword across consecutive beats!
-   - If spokenText is in Hindi, Hinglish, or another non-English language, accurately translate the literal physical subject, setting, and action of THAT exact beat into clear, concrete English for visualDescription, primaryKeyword, and alternativeKeywords.
-   - NEVER search abstract nouns or vague words (e.g. NEVER use "massive object", "situation", "concept", "future", "problem", "secret", "danger", "facts", "motivation"). Always describe the specific visible real-world scene/person/object/action!
-3. SPOKEN-ONLY SUBTITLES: Copy beats[].spokenText verbatim into narration and subtitleText in ${lang.name}. NEVER put visual cues or camera notes into narration/subtitleText.
-4. SMART MEDIA TYPE ROUTING:
-   - Use mediaTypePreference: "image" whenever the beat mentions a SPECIFIC named real-world person, CEO, politician, company, brand, logo, landmark, historical figure/artifact OR a cartoon / animated / fictional storybook character.
-   - Use mediaTypePreference: "video" for concrete filmable real-world footage and actions.
-   - Vary transitions naturally across ["punch", "slide_left", "slide_right", "zoom", "flash", "fade"].${characterRule}
+1. 1:1 COVERAGE: Return EXACTLY ONE object in scenes[] per beatNumber in order. Never skip, merge, or stop early.
+2. LITERAL CONCRETE VISUALS:
+   - Use prevContext & nextContext so pronouns ("he","she","they","वह","उसने") depict the true concrete subject.
+   - visualDescription (concise English), primaryKeyword (2-4 concrete English words), and 2 distinct alternativeKeywords must literally depict THAT beat. Never repeat the same primaryKeyword consecutively.
+   - Translate non-English (Hindi/Hinglish) spokenText into concrete English visuals.
+   - NEVER use abstract words ("situation","concept","future","problem","secret","facts","motivation").
+3. MEDIA TYPE: Use "image" for named real people, brands, landmarks, historical artifacts, or cartoon/storybook characters; "video" for filmable real-world action.
+4. Vary transition across ["punch","slide_left","slide_right","zoom","flash","fade"].${characterRule}
 Return strictly valid JSON.`;
 
   const allScenes: GeneratedScene[] = [];
   const transitionsCycle = ['punch', 'slide_left', 'zoom', 'slide_right', 'flash', 'slide_up'];
 
-  for (const chunk of chunks) {
-    if (chunk.chunkIndex > 1) {
-      await new Promise((r) => setTimeout(r, 700)); // Throttling delay between chunks for Groq rate limit protection
-    }
-    if (params.onChunkProgress) {
-      await params.onChunkProgress(chunk.chunkIndex, chunk.totalChunks);
-    }
+  type RawChunkScene = Partial<GeneratedScene> & { beatNumber?: number };
 
-    const userPrompt = JSON.stringify({
-      topic: params.topic,
+  const buildChunkPrompt = (
+    beatsSlice: Array<{ beatNumber: number; spokenText: string }>,
+    chunkLabel: string,
+    prevCtx: string,
+    nextCtx: string
+  ): string =>
+    JSON.stringify({
+      topic: params.topic.slice(0, 120),
       niche: params.niche,
-      narrationLanguageCode: lang.code,
-      narrationLanguageName: lang.name,
+      lang: lang.code,
       format: params.format,
-      editingPace: pace,
-      chunkProgress: `${chunk.chunkIndex} of ${chunk.totalChunks}`,
-      characterBible: characterBible || undefined,
-      previousStoryContext: chunk.previousContext || undefined,
-      upcomingContext: chunk.upcomingContext || undefined,
-      videoVisualInstructionsContext: visualContext ? visualContext.slice(0, 1500) : undefined,
-      beats: chunk.beats,
-      requiredJsonSchema: {
+      pace,
+      part: chunkLabel,
+      characterBible: characterBible ? characterBible.slice(0, 180) : undefined,
+      prevContext: prevCtx ? prevCtx.slice(0, 180) : undefined,
+      nextContext: nextCtx ? nextCtx.slice(0, 180) : undefined,
+      visualNotes: visualContext ? visualContext.slice(0, 450) : undefined,
+      beats: beatsSlice,
+      schema: {
         scenes: [
           {
-            beatNumber: chunk.beats[0].beatNumber,
-            visualDescription: 'concrete literal physical visual scene depicting this exact beat in full story context (in English)',
-            primaryKeyword: 'concrete 2-4 word english visual search query specific to this beat',
-            alternativeKeywords: ['distinct concrete english alt query 1', 'distinct concrete english alt query 2'],
-            mediaTypePreference: 'video or image',
+            beatNumber: beatsSlice[0].beatNumber,
+            visualDescription: 'concise literal physical scene in English',
+            primaryKeyword: '2-4 concrete english words',
+            alternativeKeywords: ['alt query 1', 'alt query 2'],
+            mediaTypePreference: 'video | image',
             transition: 'punch | slide_left | slide_right | zoom | flash | fade',
           },
         ],
       },
     });
 
-    type RawChunkScene = Partial<GeneratedScene> & { beatNumber?: number };
-    let rawChunkScenes: RawChunkScene[] = [];
+  const requestChunkScenes = async (
+    beatsSlice: Array<{ beatNumber: number; spokenText: string }>,
+    chunkLabel: string,
+    prevCtx: string,
+    nextCtx: string,
+    allowSplitFallback: boolean
+  ): Promise<RawChunkScene[]> => {
+    const prompt = buildChunkPrompt(beatsSlice, chunkLabel, prevCtx, nextCtx);
+    const maxOutputTokens = isGroqChain
+      ? Math.min(1800, Math.max(750, beatsSlice.length * 230))
+      : Math.min(3600, Math.max(1200, beatsSlice.length * 260));
+
     try {
-      const result = await ai.generateJson<{ scenes?: RawChunkScene[] }>(systemPrompt, userPrompt);
-      rawChunkScenes = Array.isArray(result.scenes) ? result.scenes : [];
+      const result = await ai.generateJson<{ scenes?: RawChunkScene[] }>(
+        systemPrompt,
+        prompt,
+        { maxOutputTokens }
+      );
+      return Array.isArray(result.scenes) ? result.scenes : [];
     } catch (err) {
-      if (chunks.length === 1) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      // If a chunk fails (e.g. dense non-ASCII tokens), automatically split it into two tiny halves!
+      if (allowSplitFallback && beatsSlice.length >= 4) {
+        const mid = Math.ceil(beatsSlice.length / 2);
+        const firstHalf = beatsSlice.slice(0, mid);
+        const secondHalf = beatsSlice.slice(mid);
+        console.warn(
+          `[AutoTube AI] Scene chunk ${chunkLabel} failed (${errMsg}); splitting into ${firstHalf.length}+${secondHalf.length} micro-beats.`
+        );
+        if (isGroqChain) {
+          await new Promise((r) => setTimeout(r, 1800));
+        }
+        const left = await requestChunkScenes(
+          firstHalf,
+          `${chunkLabel}a`,
+          prevCtx,
+          secondHalf[0]?.spokenText || nextCtx,
+          false
+        );
+        if (isGroqChain) {
+          await new Promise((r) => setTimeout(r, 1800));
+        }
+        const right = await requestChunkScenes(
+          secondHalf,
+          `${chunkLabel}b`,
+          firstHalf[firstHalf.length - 1]?.spokenText || prevCtx,
+          nextCtx,
+          false
+        );
+        return [...left, ...right];
+      }
+
+      if (chunks.length === 1 && !allowSplitFallback) {
         throw err;
       }
       console.warn(
-        `[AutoTube AI] Scene chunk ${chunk.chunkIndex}/${chunk.totalChunks} failed (${
-          err instanceof Error ? err.message : String(err)
-        }); retrying once before deterministic fallback.`
+        `[AutoTube AI] Scene chunk ${chunkLabel} failed (${errMsg}); using deterministic English fallback for these beats.`
       );
-      try {
-        const retry = await ai.generateJson<{ scenes?: RawChunkScene[] }>(systemPrompt, userPrompt);
-        rawChunkScenes = Array.isArray(retry.scenes) ? retry.scenes : [];
-      } catch {
-        rawChunkScenes = [];
-      }
+      return [];
     }
+  };
+
+  for (const chunk of chunks) {
+    if (chunk.chunkIndex > 1 && isGroqChain) {
+      await new Promise((r) => setTimeout(r, 450));
+    }
+    if (params.onChunkProgress) {
+      await params.onChunkProgress(chunk.chunkIndex, chunk.totalChunks);
+    }
+
+    const rawChunkScenes = await requestChunkScenes(
+      chunk.beats,
+      `${chunk.chunkIndex}/${chunk.totalChunks}`,
+      chunk.previousContext,
+      chunk.upcomingContext,
+      true
+    );
 
     // Index LLM scenes by explicit beatNumber / sceneNumber, falling back cleanly to positional alignment
     const byBeatNumber = new Map<number, RawChunkScene>();
@@ -1513,8 +1703,8 @@ export interface SceneVisualVerificationDecision {
 
 /**
  * Chunked batch semantic verifier that checks EVERY scene's candidate visuals against the
- * EXACT spoken voiceover beat (automatically batching into ~14-scene calls so 5-10 minute
- * videos with 60-150+ scenes never overflow context or silently skip verification).
+ * EXACT spoken voiceover beat (automatically batching into Groq-safe 6-scene calls or
+ * 14-scene Gemini calls so 5-10 minute videos never trigger HTTP 413 / 429).
  */
 export async function verifySceneVisualMatchesWithAI(
   ai: AIProviderClient,
@@ -1529,58 +1719,60 @@ export async function verifySceneVisualMatchesWithAI(
       primaryKeyword: string;
       candidates: SceneVisualCandidateSummary[];
     }>;
+    onBatchProgress?: (batchIndex: number, totalBatches: number) => Promise<void> | void;
   }
 ): Promise<Map<number, SceneVisualVerificationDecision>> {
   const decisions = new Map<number, SceneVisualVerificationDecision>();
   if (params.scenes.length === 0) return decisions;
 
-  const systemPrompt = `You are a strict visual continuity director verifying that EVERY video scene's visual literally matches the exact spoken voiceover narration for that beat.
+  const isGroqChain = ai.name.toLowerCase().includes('groq');
+  const systemPrompt = `Strict visual director: verify each scene's candidates against spoken narration.
 RULES:
-1. For each scene, read its spoken "narration" (may be English, Hindi, or Hinglish), its "visualDescription", and its candidate list.
-2. Pick "selectedIdx" ONLY if that candidate genuinely and unmistakably depicts the literal subject/action of THAT spoken beat.
-3. REJECT generic filler or mismatches (e.g. random man walking stairs, close-up eye, abstract dust particles, unrelated studio anchors, or homonyms like "Fox News studio" when narration is about a forest fox).
-4. Give an honest "confidence" score (0-100):
-   - 75-100: Direct literal match to what is being spoken.
-   - 55-74: Clear topical match that fits naturally on screen.
-   - 0-54: Mismatch, vague filler, or wrong subject -> MUST set "selectedIdx": null.
-5. Whenever "selectedIdx" is null (or confidence < 60), provide:
-   - "refinedQuery": a sharper 2-4 word concrete English search query (no metaphors, no stop words).
-   - "imagePrompt": a vivid 10-18 word concrete English visual prompt describing the exact subject, action, setting, and lighting for AI image generation${params.isCartoon ? ' (in colorful 3D cartoon style)' : ''}.
+1. Pick "selectedIdx" ONLY if that candidate literally depicts the beat's subject/action. Reject generic filler or homonyms (e.g. "Fox News" for a forest fox).
+2. Score "confidence" 0-100: 75-100 direct match, 55-74 clear fit, <55 set "selectedIdx":null.
+3. If selectedIdx is null or confidence <60, give "refinedQuery" (2-4 concrete English words) and "imagePrompt" (10-16 concrete English words${params.isCartoon ? ', colorful 3D cartoon style' : ''}).
 Return strictly valid JSON.`;
 
-  const batchSize = 14;
+  const batchSize = isGroqChain ? 6 : 14;
+  const totalBatches = Math.ceil(params.scenes.length / batchSize);
   let batchCount = 0;
+
   for (let offset = 0; offset < params.scenes.length; offset += batchSize) {
-    if (batchCount > 0) {
-      await new Promise((r) => setTimeout(r, 600)); // Throttling delay between verification batches for Groq rate limit protection
+    if (batchCount > 0 && isGroqChain) {
+      await new Promise((r) => setTimeout(r, 450));
     }
     batchCount++;
+    if (params.onBatchProgress) {
+      await params.onBatchProgress(batchCount, totalBatches);
+    }
+
     const batch = params.scenes.slice(offset, offset + batchSize);
+    const maxCandidatesPerScene = isGroqChain ? 5 : 8;
     const userPrompt = JSON.stringify({
-      topic: params.topic,
+      topic: params.topic.slice(0, 100),
       niche: params.niche,
       isCartoon: params.isCartoon,
       scenes: batch.map((s) => ({
         sceneNumber: s.sceneNumber,
-        narration: s.narration.slice(0, 220),
-        visualDescription: s.visualDescription.slice(0, 180),
+        narration: s.narration.slice(0, isGroqChain ? 140 : 200),
+        visualDescription: s.visualDescription.slice(0, isGroqChain ? 120 : 170),
         primaryKeyword: s.primaryKeyword,
-        candidates: s.candidates.map((c) => ({
+        candidates: s.candidates.slice(0, maxCandidatesPerScene).map((c) => ({
           idx: c.idx,
-          mediaType: c.mediaType,
-          provider: c.provider,
-          description: c.description.slice(0, 160),
-          lexicalScore: c.lexicalScore,
+          type: c.mediaType,
+          src: c.provider,
+          desc: c.description.slice(0, isGroqChain ? 95 : 140),
+          score: c.lexicalScore,
         })),
       })),
-      requiredJsonSchema: {
+      schema: {
         decisions: [
           {
             sceneNumber: batch[0].sceneNumber,
             selectedIdx: 0,
             confidence: 88,
-            refinedQuery: 'optional 2-4 word concrete english query if selectedIdx is null',
-            imagePrompt: 'optional 10-18 word vivid literal visual prompt if selectedIdx is null',
+            refinedQuery: 'optional 2-4 word concrete english query if null',
+            imagePrompt: 'optional 10-16 word concrete english visual prompt if null',
           },
         ],
       },
@@ -1595,7 +1787,9 @@ Return strictly valid JSON.`;
           refinedQuery?: string;
           imagePrompt?: string;
         }>;
-      }>(systemPrompt, userPrompt);
+      }>(systemPrompt, userPrompt, {
+        maxOutputTokens: isGroqChain ? 1100 : 2200,
+      });
 
       const validSceneMap = new Map(batch.map((s) => [s.sceneNumber, s]));
       for (const item of raw.decisions || []) {
@@ -1660,8 +1854,8 @@ Generate high-CTR, accurate, curiosity-driven metadata matching the actual video
     targetLanguageName: lang.name,
     languageRequirement: lang.scriptInstruction,
     format: params.format,
-    narrationSummary: params.narrationText.slice(0, 2000),
-    references: params.references || [],
+    narrationSummary: params.narrationText.slice(0, 1200),
+    references: (params.references || []).slice(0, 4),
     requiredJsonSchema: {
       title: `string (<= 95 chars, compelling & accurate, in ${lang.name})`,
       description: `string (engaging description in ${lang.name} with key takeaways and references if provided)`,
@@ -1673,7 +1867,9 @@ Generate high-CTR, accurate, curiosity-driven metadata matching the actual video
     },
   });
 
-  const seo = await ai.generateJson<GeneratedSeoMetadata>(systemPrompt, userPrompt);
+  const seo = await ai.generateJson<GeneratedSeoMetadata>(systemPrompt, userPrompt, {
+    maxOutputTokens: 1200,
+  });
   return {
     title: (seo.title || params.topic).slice(0, 100),
     description: seo.description || params.topic,

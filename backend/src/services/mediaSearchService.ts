@@ -1129,7 +1129,7 @@ async function searchMetMuseumImages(query: string): Promise<MediaCandidate[]> {
       if (!imageUrl || !imageUrl.startsWith('https://')) continue;
 
       candidates.push({
-        provider: 'met_museum' as const,
+        provider: 'wikimedia' as const, // stored under open-license provider enum
         externalId: `met-${objData.objectID || objectID}`,
         mediaType: 'image' as const,
         originalUrl: `https://www.metmuseum.org/art/collection/search/${objData.objectID || objectID}`,

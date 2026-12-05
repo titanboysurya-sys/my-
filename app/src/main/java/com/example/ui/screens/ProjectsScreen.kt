@@ -322,6 +322,14 @@ fun Media3VideoPlayer(
                 useController = true
             }
         },
+        update = { view ->
+            if (view.player !== exoPlayer) {
+                view.player = exoPlayer
+            }
+        },
+        onRelease = { view ->
+            view.player = null
+        },
         modifier = playerModifier
     )
 }

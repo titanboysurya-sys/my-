@@ -177,31 +177,56 @@ export function isSpeechIntervalsCoverageValid(
   if (total < 6) {
     return totalSpeech >= Math.min(0.4, total * 0.25) && lastEnd >= total * 0.55;
   }
-  return (
-    firstStart <= total * 0.22 &&
-    lastEnd >= total * 0.78 &&
-    coveredSpan >= total * 0.68 &&
-    totalSpeech >= total * 0.42
-  );
+  if (
+    firstStart > total * 0.22 ||
+    lastEnd < total * 0.78 ||
+    coveredSpan < total * 0.68 ||
+    totalSpeech < total * 0.42
+  ) {
+    return false;
+  }
+
+  // On longer narrations (>= 20s), ensure active speech isn't overwhelmingly crammed into one half
+  // while the other half is treated as dead silence (which causes scenes to rush then freeze).
+  if (total >= 20) {
+    const mid = total * 0.5;
+    let firstHalfSpeech = 0;
+    let secondHalfSpeech = 0;
+    for (const iv of clean) {
+      const s = Math.max(0, iv.startSec);
+      const e = Math.min(total, iv.endSec);
+      if (e <= s) continue;
+      if (s < mid) firstHalfSpeech += Math.min(e, mid) - s;
+      if (e > mid) secondHalfSpeech += e - Math.max(s, mid);
+    }
+    if (firstHalfSpeech < total * 0.14 || secondHalfSpeech < total * 0.14) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 /**
  * Validates that Whisper word timestamps cover the real narration audio cleanly and are
- * neither truncated early (common on long Hindi audio) nor collapsed/degenerate (all ~0s).
+ * neither truncated early (common on long Hindi audio), front-bunched with hallucinated
+ * tail words, nor collapsed/degenerate (all ~0s).
  */
 export function isWhisperWordCoverageValid(
   words: WordTimestamp[],
   totalDurationSec: number
 ): boolean {
   const total = Math.max(1, totalDurationSec);
-  const clean = words.filter(
-    (w) =>
-      w.word.trim().length > 0 &&
-      Number.isFinite(w.startSec) &&
-      Number.isFinite(w.endSec) &&
-      w.startSec >= 0 &&
-      w.endSec > w.startSec
-  );
+  const clean = words
+    .filter(
+      (w) =>
+        w.word.trim().length > 0 &&
+        Number.isFinite(w.startSec) &&
+        Number.isFinite(w.endSec) &&
+        w.startSec >= 0 &&
+        w.endSec > w.startSec
+    )
+    .sort((a, b) => a.startSec - b.startSec);
   if (clean.length < 2) return false;
 
   let minStart = Number.POSITIVE_INFINITY;
@@ -230,6 +255,17 @@ export function isWhisperWordCoverageValid(
 
   // Reject if timestamps dramatically exceed the actual audio file length (corrupt header/timestamps)
   if (maxEnd > total * 1.35 + 3) return false;
+
+  // Reject front-bunched or back-bunched timestamp distributions (e.g. 95% of words packed in 0..30s
+  // plus 2-3 hallucinated trailing words near the end of a 180s audio track).
+  if (total >= 20 && clean.length >= 20) {
+    const q25 = clean[Math.floor(clean.length * 0.25)].startSec;
+    const q50 = clean[Math.floor(clean.length * 0.5)].startSec;
+    const q75 = clean[Math.floor(clean.length * 0.75)].startSec;
+    if (q25 < total * 0.06 || q25 > total * 0.55) return false;
+    if (q50 < total * 0.22 || q50 > total * 0.78) return false;
+    if (q75 < total * 0.45 || q75 > total * 0.94) return false;
+  }
 
   return true;
 }

@@ -64,6 +64,7 @@ import {
   buildUnifiedAlignedTimeline,
   calibrateClipDurations,
   generateThumbnailVariationsFromVideo,
+  isAlignedTimelineSane,
   normalizeColorGrade,
   normalizeEditingPace,
   normalizeSubtitlePreset,
@@ -1988,18 +1989,30 @@ test('renderVideoWithFfmpeg keeps 1:1 SAR, matching video/audio duration, and ev
 
     const { stdout } = await execFileAsync('ffprobe', [
       '-v', 'error',
-      '-show_entries', 'format=duration:stream=codec_type,sample_aspect_ratio,duration,nb_frames',
+      '-show_entries', 'format=duration,start_time:stream=codec_type,sample_aspect_ratio,color_range,color_space,duration,start_time,nb_frames',
       '-of', 'json',
       out.finalVideoPath,
     ]);
     const probed = JSON.parse(stdout) as {
-      streams?: Array<{ codec_type?: string; sample_aspect_ratio?: string; duration?: string; nb_frames?: string }>;
-      format?: { duration?: string };
+      streams?: Array<{
+        codec_type?: string;
+        sample_aspect_ratio?: string;
+        color_range?: string;
+        color_space?: string;
+        duration?: string;
+        start_time?: string;
+        nb_frames?: string;
+      }>;
+      format?: { duration?: string; start_time?: string };
     };
     const vStream = probed.streams?.find((s) => s.codec_type === 'video');
     const aStream = probed.streams?.find((s) => s.codec_type === 'audio');
     assert.ok(vStream && aStream, 'Both video and audio streams must exist');
     assert.equal(vStream.sample_aspect_ratio, '1:1', `Expected normalized 1:1 SAR across all segments, got ${vStream.sample_aspect_ratio}`);
+    assert.equal(vStream.color_range, 'tv', `Expected uniform limited-range tv color metadata, got ${vStream.color_range}`);
+    assert.equal(vStream.color_space, 'bt709', `Expected uniform bt709 color space across mixed JPEG/video segments, got ${vStream.color_space}`);
+    const vStart = Math.abs(Number(vStream.start_time || 0));
+    assert.ok(vStart < 0.05, `Video stream start_time must be ~0s (no MPEG-TS offset), got ${vStart}`);
     const vDur = Number(vStream.duration || 0);
     const aDur = Number(aStream.duration || 0);
     assert.ok(vDur >= 15.5 && vDur <= 16.5, `Video stream duration must match ~16s, got ${vDur}`);
@@ -2029,6 +2042,73 @@ test('renderVideoWithFfmpeg keeps 1:1 SAR, matching video/audio duration, and ev
     await fs.rm(workDir, { recursive: true, force: true });
   }
 });
+
+test('Quartile, half-track, and drift guards reject front-bunched Whisper hallucinations and squashed-early timelines', () => {
+  const totalSec = 180;
+  const scenes = Array.from({ length: 30 }, (_, i) => ({
+    sceneNumber: i + 1,
+    localMediaPath: `/tmp/s${i + 1}.jpg`,
+    mediaType: 'image' as const,
+    durationSec: 6,
+    subtitleText: `Scene ${i + 1} explains an important milestone in technology history today`,
+    transition: 'cut',
+  }));
+
+  // 1. 95% of Whisper words packed into 0..30s + 3 hallucinated words at 176..179s
+  const frontBunchedWhisper = [
+    ...Array.from({ length: 240 }, (_, i) => ({
+      word: `w${i}`,
+      startSec: (i / 240) * 29.5,
+      endSec: (i / 240) * 29.5 + 0.1,
+    })),
+    { word: 'tail1', startSec: 176.2, endSec: 177.0 },
+    { word: 'tail2', startSec: 177.2, endSec: 178.1 },
+    { word: 'tail3', startSec: 178.3, endSec: 179.4 },
+  ];
+  assert.equal(
+    isWhisperWordCoverageValid(frontBunchedWhisper, totalSec),
+    false,
+    'Front-bunched Whisper timestamps with trailing hallucinations must fail quartile coverage validation'
+  );
+
+  // 2. Speech intervals with 90% speech in first half and only a tiny blip at 178s
+  assert.equal(
+    isSpeechIntervalsCoverageValid(
+      [
+        { startSec: 0, endSec: 88 },
+        { startSec: 176, endSec: 179.5 },
+      ],
+      totalSec
+    ),
+    false,
+    'Speech intervals missing active speech in second half must be rejected'
+  );
+
+  // 3. Timeline where scenes 1..27 rush at 1.2s each and scenes 28..30 bloat to 48s+48s+51.6s
+  const baseline = scenes.map((s) => ({ ...s, durationSec: 6 }));
+  const brokenAligned = scenes.map((s, i) => ({
+    ...s,
+    durationSec: i < 27 ? 1.2 : i < 29 ? 48.0 : 51.6,
+  }));
+  const dummyWords = scenes.map((_, i) => [{ word: `w${i}`, startSec: i < 27 ? i * 1.2 : 179, endSec: 179.5 }]);
+  assert.equal(
+    isAlignedTimelineSane(brokenAligned, baseline, dummyWords, totalSec),
+    false,
+    'Drifted/squashed timeline with bloated final scenes must be rejected by isAlignedTimelineSane'
+  );
+
+  // 4. End-to-end buildUnifiedAlignedTimeline with front-bunched Whisper must fall back to even word-proportional sync
+  const safeTimeline = buildUnifiedAlignedTimeline(scenes, totalSec, {
+    whisperWords: frontBunchedWhisper,
+  });
+  const maxDur = Math.max(...safeTimeline.clips.map((c) => c.durationSec));
+  const minDur = Math.min(...safeTimeline.clips.map((c) => c.durationSec));
+  assert.ok(
+    minDur >= 4.0 && maxDur <= 8.5,
+    `All 30 scenes must stay evenly paced across 180s, got min=${minDur.toFixed(2)}s, max=${maxDur.toFixed(2)}s`
+  );
+});
+
 
 
 

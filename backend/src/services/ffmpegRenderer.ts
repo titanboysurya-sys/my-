@@ -252,7 +252,7 @@ export interface AlignedClipTimeline {
  * classic "all scenes rush at the start, last frame freezes while voiceover continues"
  * failure caused by truncated/mismatched Whisper, Gemini, or silencedetect timestamps.
  */
-function isAlignedTimelineSane(
+export function isAlignedTimelineSane(
   alignedClips: TimelineSceneClip[],
   baselineClips: TimelineSceneClip[],
   wordTimingsByScene: WordTimestamp[][],
@@ -282,26 +282,52 @@ function isAlignedTimelineSane(
     const baseLastDur = Math.max(0.5, baselineClips[lastIdx].durationSec);
     if (
       baseLastDur < safeTotal * 0.25 &&
-      lastDur > Math.max(baseLastDur * 2.8, safeTotal * 0.36)
+      lastDur > Math.max(baseLastDur * 2.4 + 2.5, 7.0)
     ) {
       return false;
     }
   }
 
-  // 3. Guard against any single scene bloating absurdly OR mass compression of earlier scenes
+  // 3. Guard against single-scene bloat, mass early compression, or cumulative timeline drift
   if (alignedClips.length >= 4) {
     let squashedCount = 0;
+    let alignedCursor = 0;
+    let baselineCursor = 0;
+    const maxDriftSec = Math.max(8.0, safeTotal * 0.18);
+    const midIdx = Math.floor(alignedClips.length / 2);
+
     for (let i = 0; i < alignedClips.length; i++) {
       const dur = alignedClips[i].durationSec;
       const baseDur = Math.max(0.5, baselineClips[i].durationSec);
-      if (baseDur < safeTotal * 0.25 && dur > Math.max(baseDur * 3.5, safeTotal * 0.45)) {
+
+      if (baseDur < safeTotal * 0.25 && dur > Math.max(baseDur * 2.6 + 3.0, 9.0)) {
         return false;
       }
-      if (dur <= Math.min(0.65, baseDur * 0.38)) {
+
+      if (
+        (baseDur >= 1.5 && dur < baseDur * 0.48) ||
+        dur <= Math.min(0.65, baseDur * 0.38)
+      ) {
         squashedCount++;
       }
+
+      if (i > 0 && Math.abs(alignedCursor - baselineCursor) > maxDriftSec) {
+        return false;
+      }
+
+      if (
+        i === midIdx &&
+        baselineCursor >= safeTotal * 0.42 &&
+        alignedCursor < safeTotal * 0.25
+      ) {
+        return false;
+      }
+
+      alignedCursor += dur;
+      baselineCursor += baseDur;
     }
-    if (squashedCount > Math.floor(alignedClips.length * 0.35)) {
+
+    if (squashedCount > Math.floor(alignedClips.length * 0.3)) {
       return false;
     }
   }
@@ -1127,13 +1153,54 @@ export async function renderVideoWithFfmpeg(
   const threadFlags = lowMem
     ? ['-threads', '1', '-filter_threads', '1', '-filter_complex_threads', '1']
     : ['-threads', '2'];
+  const x264Profile = x264Preset === 'ultrafast' ? 'baseline' : 'main';
   const x264MemParams = lowMem
     ? [
         '-x264-params',
-        'rc-lookahead=8:ref=1:bframes=0:sync-lookahead=0:threads=1',
+        'rc-lookahead=8:ref=1:bframes=0:sync-lookahead=0:threads=1:repeat-headers=1',
         ...(maxRateArgs.length > 0 ? maxRateArgs : ['-bufsize', '2M']),
       ]
-    : ['-x264-params', 'rc-lookahead=20:threads=2', ...maxRateArgs];
+    : ['-x264-params', 'rc-lookahead=20:threads=2:repeat-headers=1', ...maxRateArgs];
+  // Uniform Annex-B MPEG-TS segment encoding guarantees 100% identical H.264 SPS/PPS & BT.709 VUI
+  // across JPEG images and stock videos so Android hardware MediaCodec never stalls on scene cuts.
+  const uniformSegmentCodecArgs = [
+    '-r',
+    String(fps),
+    '-pix_fmt',
+    'yuv420p',
+    '-color_range',
+    'tv',
+    '-colorspace',
+    'bt709',
+    '-color_primaries',
+    'bt709',
+    '-color_trc',
+    'bt709',
+    '-c:v',
+    'libx264',
+    '-profile:v',
+    x264Profile,
+    '-level:v',
+    '4.0',
+    '-preset',
+    x264Preset,
+    '-crf',
+    crf,
+    '-g',
+    String(fps * 2),
+    '-keyint_min',
+    String(fps),
+    ...x264MemParams,
+    '-max_muxing_queue_size',
+    '256',
+    '-an',
+    '-muxdelay',
+    '0',
+    '-muxpreload',
+    '0',
+    '-f',
+    'mpegts',
+  ];
 
   const pace = normalizeEditingPace(req.editingPace);
   const colorGrade = normalizeColorGrade(req.colorGrade);
@@ -1296,7 +1363,7 @@ export async function renderVideoWithFfmpeg(
 
     const outSegment = resolveConfinedPath(
       req.workDir,
-      `seg_${String(clip.sceneNumber).padStart(3, '0')}.mp4`
+      `seg_${String(idx + 1).padStart(3, '0')}.ts`
     );
 
     const transitionEffect = resolveSceneTransitionStyle(
@@ -1395,26 +1462,7 @@ export async function renderVideoWithFfmpeg(
           '-t',
           exactClipDurationSec.toFixed(6),
           ...imgOverlay.filterArgs,
-          '-r',
-          String(fps),
-          '-pix_fmt',
-          'yuv420p',
-          '-c:v',
-          'libx264',
-          '-profile:v',
-          'main',
-          '-level:v',
-          '4.0',
-          '-preset',
-          x264Preset,
-          '-crf',
-          crf,
-          ...x264MemParams,
-          '-video_track_timescale',
-          '90000',
-          '-max_muxing_queue_size',
-          '256',
-          '-an',
+          ...uniformSegmentCodecArgs,
           outSegment,
         ],
         timeoutMs
@@ -1521,26 +1569,7 @@ export async function renderVideoWithFfmpeg(
           '-t',
           exactClipDurationSec.toFixed(6),
           ...vidOverlay.filterArgs,
-          '-r',
-          String(fps),
-          '-pix_fmt',
-          'yuv420p',
-          '-c:v',
-          'libx264',
-          '-profile:v',
-          'main',
-          '-level:v',
-          '4.0',
-          '-preset',
-          x264Preset,
-          '-crf',
-          crf,
-          ...x264MemParams,
-          '-video_track_timescale',
-          '90000',
-          '-max_muxing_queue_size',
-          '256',
-          '-an',
+          ...uniformSegmentCodecArgs,
           outSegment,
         ],
         timeoutMs
@@ -1550,7 +1579,7 @@ export async function renderVideoWithFfmpeg(
     normalizedPaths.push(outSegment);
   }
 
-  // 3. Concatenate normalized video segments via concat demuxer (zero re-encode, near-zero RAM)
+  // 3. Concatenate uniform Annex-B MPEG-TS segments via concat demuxer (zero re-encode, near-zero RAM)
   const concatListPath = resolveConfinedPath(req.workDir, 'concat_list.txt');
   const concatBody = normalizedPaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n');
   await fs.writeFile(concatListPath, concatBody, 'utf8');
@@ -1566,6 +1595,10 @@ export async function renderVideoWithFfmpeg(
     concatListPath,
     '-c',
     'copy',
+    '-avoid_negative_ts',
+    'make_zero',
+    '-movflags',
+    '+faststart',
     stitchedVideoPath,
   ]);
 

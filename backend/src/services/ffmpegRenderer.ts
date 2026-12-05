@@ -7,6 +7,8 @@ import { sanitizeSpokenNarration } from './narrationSanitizer.js';
 import {
   alignFullScriptWordsGlobally,
   distributeWordsAcrossSpeechIntervals,
+  isSpeechIntervalsCoverageValid,
+  isWhisperWordCoverageValid,
   type AudioSpeechInterval,
   type SceneTimingHint,
   type WordTimestamp,
@@ -246,6 +248,143 @@ export interface AlignedClipTimeline {
 }
 
 /**
+ * Checks whether an aligned scene timeline is structurally healthy and prevents the
+ * classic "all scenes rush at the start, last frame freezes while voiceover continues"
+ * failure caused by truncated/mismatched Whisper, Gemini, or silencedetect timestamps.
+ */
+function isAlignedTimelineSane(
+  alignedClips: TimelineSceneClip[],
+  baselineClips: TimelineSceneClip[],
+  wordTimingsByScene: WordTimestamp[][],
+  safeTotal: number
+): boolean {
+  if (alignedClips.length !== baselineClips.length || alignedClips.length === 0) {
+    return false;
+  }
+
+  // 1. Check that spoken words actually reach near the end of the audio track
+  let lastWordEnd = 0;
+  for (let i = wordTimingsByScene.length - 1; i >= 0; i--) {
+    const arr = wordTimingsByScene[i];
+    if (arr.length > 0) {
+      lastWordEnd = arr[arr.length - 1].endSec;
+      break;
+    }
+  }
+  if (safeTotal >= 8 && lastWordEnd < safeTotal * 0.72) {
+    return false;
+  }
+
+  // 2. Guard against the LAST scene absorbing a huge tail while earlier scenes got squashed
+  if (alignedClips.length >= 3) {
+    const lastIdx = alignedClips.length - 1;
+    const lastDur = alignedClips[lastIdx].durationSec;
+    const baseLastDur = Math.max(0.5, baselineClips[lastIdx].durationSec);
+    if (
+      baseLastDur < safeTotal * 0.25 &&
+      lastDur > Math.max(baseLastDur * 2.8, safeTotal * 0.36)
+    ) {
+      return false;
+    }
+  }
+
+  // 3. Guard against any single scene bloating absurdly OR mass compression of earlier scenes
+  if (alignedClips.length >= 4) {
+    let squashedCount = 0;
+    for (let i = 0; i < alignedClips.length; i++) {
+      const dur = alignedClips[i].durationSec;
+      const baseDur = Math.max(0.5, baselineClips[i].durationSec);
+      if (baseDur < safeTotal * 0.25 && dur > Math.max(baseDur * 3.5, safeTotal * 0.45)) {
+        return false;
+      }
+      if (dur <= Math.min(0.65, baseDur * 0.38)) {
+        squashedCount++;
+      }
+    }
+    if (squashedCount > Math.floor(alignedClips.length * 0.35)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function buildCalibratedTimelineFromFlatWords(
+  clips: TimelineSceneClip[],
+  sceneWordArrays: string[][],
+  flatAligned: WordTimestamp[],
+  safeTotal: number,
+  baselineClips: TimelineSceneClip[]
+): AlignedClipTimeline | null {
+  const expectedWords = sceneWordArrays.reduce((acc, arr) => acc + arr.length, 0);
+  if (flatAligned.length !== expectedWords) return null;
+
+  const wordTimingsByScene: WordTimestamp[][] = [];
+  let offset = 0;
+  for (const words of sceneWordArrays) {
+    wordTimingsByScene.push(flatAligned.slice(offset, offset + words.length));
+    offset += words.length;
+  }
+
+  const nonEmptyIndices = wordTimingsByScene
+    .map((arr, idx) => (arr.length > 0 ? idx : -1))
+    .filter((idx) => idx >= 0);
+
+  if (nonEmptyIndices.length === 0) return null;
+
+  const minGap = Math.min(0.25, safeTotal / Math.max(2, clips.length * 2));
+  const sceneStarts = new Array<number>(clips.length + 1).fill(-1);
+  sceneStarts[0] = 0;
+  sceneStarts[clips.length] = safeTotal;
+
+  for (let k = 1; k < nonEmptyIndices.length; k++) {
+    const idx = nonEmptyIndices[k];
+    const rawStart = wordTimingsByScene[idx][0].startSec;
+    const maxRemainingScenes = clips.length - idx;
+    const upperBound = Math.max(0, safeTotal - maxRemainingScenes * minGap);
+    sceneStarts[idx] = Math.max(minGap, Math.min(upperBound, rawStart));
+  }
+
+  // Fill any rare empty-subtitle scenes cleanly between neighboring anchored boundaries
+  let prevAnchor = 0;
+  for (let i = 1; i <= clips.length; i++) {
+    if (sceneStarts[i] >= 0) {
+      const span = i - prevAnchor;
+      if (span > 1) {
+        const startVal = sceneStarts[prevAnchor];
+        const endVal = Math.max(startVal + span * minGap, sceneStarts[i]);
+        for (let m = prevAnchor + 1; m < i; m++) {
+          sceneStarts[m] = startVal + ((endVal - startVal) * (m - prevAnchor)) / span;
+        }
+      }
+      prevAnchor = i;
+    }
+  }
+
+  // Enforce strict monotonicity without altering well-spaced spoken anchors
+  for (let i = 1; i < clips.length; i++) {
+    const lower = sceneStarts[i - 1] + minGap;
+    const upper = safeTotal - (clips.length - i) * minGap;
+    sceneStarts[i] = Math.min(upper, Math.max(lower, sceneStarts[i]));
+  }
+
+  const calibratedClips = clips.map((clip, idx) => ({
+    ...clip,
+    durationSec: Math.max(minGap, sceneStarts[idx + 1] - sceneStarts[idx]),
+  }));
+
+  if (!isAlignedTimelineSane(calibratedClips, baselineClips, wordTimingsByScene, safeTotal)) {
+    return null;
+  }
+
+  return {
+    clips: calibratedClips,
+    wordTimingsByScene,
+    hasRealAudioSync: true,
+  };
+}
+
+/**
  * Computes a single unified timeline of spoken word timestamps AND matching scene cut
  * durations across the entire audio track so voiceover, burned ASS captions, exported SRT,
  * and scene cuts never drift apart.
@@ -263,39 +402,64 @@ export function buildUnifiedAlignedTimeline(
     1,
     totalDurationSec || clips.reduce((acc, c) => acc + Math.max(0.5, c.durationSec), 0)
   );
+  const baselineClips = calibrateClipDurations(clips, safeTotal);
   const cleanTexts = clips.map((c) => sanitizeSpokenNarration(c.subtitleText || ''));
   const sceneWordArrays = cleanTexts.map((t) => t.split(/\s+/).filter(Boolean));
   const flatWords = sceneWordArrays.flat();
 
-  const hasWhisper = Boolean(options?.whisperWords && options.whisperWords.length >= 2);
-  const hasSpeechIntervals = Boolean(options?.speechIntervals && options.speechIntervals.length > 0);
-  const geminiHints = options?.geminiSceneTimings || [];
-  const hintByScene = new Map(geminiHints.map((h) => [h.sceneNumber, h]));
-
   if (flatWords.length === 0) {
     return {
-      clips: calibrateClipDurations(clips, safeTotal),
+      clips: baselineClips,
       wordTimingsByScene: clips.map(() => []),
       hasRealAudioSync: false,
     };
   }
 
-  let flatAligned: WordTimestamp[] = [];
-  let hasRealAudioSync = false;
+  const validWhisper =
+    options?.whisperWords &&
+    options.whisperWords.length >= 2 &&
+    isWhisperWordCoverageValid(options.whisperWords, safeTotal)
+      ? options.whisperWords
+      : undefined;
 
-  if (hasWhisper) {
-    flatAligned = alignFullScriptWordsGlobally({
+  const validSpeechIntervals =
+    options?.speechIntervals &&
+    options.speechIntervals.length > 0 &&
+    isSpeechIntervalsCoverageValid(options.speechIntervals, safeTotal)
+      ? options.speechIntervals
+      : undefined;
+
+  const geminiHints = options?.geminiSceneTimings || [];
+  const hintByScene = new Map(geminiHints.map((h) => [h.sceneNumber, h]));
+
+  // Tier 1: Validated Whisper word alignment (strictly sanity-checked against collapse/tail-freeze)
+  if (validWhisper) {
+    const flatAligned = alignFullScriptWordsGlobally({
       scriptWords: flatWords,
       totalDurationSec: safeTotal,
-      whisperWords: options?.whisperWords,
-      speechIntervals: options?.speechIntervals,
+      whisperWords: validWhisper,
+      speechIntervals: validSpeechIntervals,
     });
-    hasRealAudioSync = true;
-  } else if (
+    const built = buildCalibratedTimelineFromFlatWords(
+      clips,
+      sceneWordArrays,
+      flatAligned,
+      safeTotal,
+      baselineClips
+    );
+    if (built) return built;
+    console.warn(
+      '[AutoTube Timeline] Rejected skewed Whisper scene distribution; falling back to acoustic/proportional sync.'
+    );
+  }
+
+  // Tier 2: Gemini Audio Alignment scene hints (strictly sanity-checked)
+  if (
     geminiHints.length > 0 &&
     clips.every((c, idx) => sceneWordArrays[idx].length === 0 || hintByScene.has(c.sceneNumber))
   ) {
-    const intervals = options?.speechIntervals || [];
+    const intervals = validSpeechIntervals || [];
+    const flatAligned: WordTimestamp[] = [];
     for (let i = 0; i < clips.length; i++) {
       const words = sceneWordArrays[i];
       if (words.length === 0) continue;
@@ -314,82 +478,41 @@ export function buildUnifiedAlignedTimeline(
       );
       flatAligned.push(...sceneWords);
     }
-    hasRealAudioSync = true;
-  } else if (hasSpeechIntervals) {
-    flatAligned = alignFullScriptWordsGlobally({
+    const built = buildCalibratedTimelineFromFlatWords(
+      clips,
+      sceneWordArrays,
+      flatAligned,
+      safeTotal,
+      baselineClips
+    );
+    if (built) return built;
+    console.warn(
+      '[AutoTube Timeline] Rejected skewed Gemini scene timings; falling back to acoustic/proportional sync.'
+    );
+  }
+
+  // Tier 3: Validated FFmpeg acoustic speech bursts (strictly sanity-checked)
+  if (validSpeechIntervals) {
+    const flatAligned = alignFullScriptWordsGlobally({
       scriptWords: flatWords,
       totalDurationSec: safeTotal,
-      speechIntervals: options?.speechIntervals,
+      speechIntervals: validSpeechIntervals,
     });
-    hasRealAudioSync = true;
+    const built = buildCalibratedTimelineFromFlatWords(
+      clips,
+      sceneWordArrays,
+      flatAligned,
+      safeTotal,
+      baselineClips
+    );
+    if (built) return built;
+    console.warn(
+      '[AutoTube Timeline] Rejected skewed acoustic interval alignment; falling back to spoken-word proportional sync.'
+    );
   }
 
-  if (hasRealAudioSync && flatAligned.length === flatWords.length) {
-    const wordTimingsByScene: WordTimestamp[][] = [];
-    let offset = 0;
-    for (const words of sceneWordArrays) {
-      wordTimingsByScene.push(flatAligned.slice(offset, offset + words.length));
-      offset += words.length;
-    }
-
-    // Derive scene visual cut boundaries directly from aligned word starts
-    const nonEmptyIndices = wordTimingsByScene
-      .map((arr, idx) => (arr.length > 0 ? idx : -1))
-      .filter((idx) => idx >= 0);
-
-    if (nonEmptyIndices.length > 0) {
-      // Build strictly monotonic exact scene start boundaries directly from aligned word starts
-      // with ZERO proportional rescaling, so visual cuts land on the exact spoken word timestamp.
-      const minGap = Math.min(0.25, safeTotal / Math.max(2, clips.length * 2));
-      const sceneStarts = new Array<number>(clips.length + 1).fill(-1);
-      sceneStarts[0] = 0;
-      sceneStarts[clips.length] = safeTotal;
-
-      for (let k = 1; k < nonEmptyIndices.length; k++) {
-        const idx = nonEmptyIndices[k];
-        const rawStart = wordTimingsByScene[idx][0].startSec;
-        const maxRemainingScenes = clips.length - idx;
-        const upperBound = Math.max(0, safeTotal - maxRemainingScenes * minGap);
-        sceneStarts[idx] = Math.max(minGap, Math.min(upperBound, rawStart));
-      }
-
-      // Fill any rare empty-subtitle scenes cleanly between neighboring anchored boundaries
-      let prevAnchor = 0;
-      for (let i = 1; i <= clips.length; i++) {
-        if (sceneStarts[i] >= 0) {
-          const span = i - prevAnchor;
-          if (span > 1) {
-            const startVal = sceneStarts[prevAnchor];
-            const endVal = Math.max(startVal + span * minGap, sceneStarts[i]);
-            for (let m = prevAnchor + 1; m < i; m++) {
-              sceneStarts[m] = startVal + ((endVal - startVal) * (m - prevAnchor)) / span;
-            }
-          }
-          prevAnchor = i;
-        }
-      }
-
-      // Enforce strict monotonicity without altering well-spaced spoken anchors
-      for (let i = 1; i < clips.length; i++) {
-        const lower = sceneStarts[i - 1] + minGap;
-        const upper = safeTotal - (clips.length - i) * minGap;
-        sceneStarts[i] = Math.min(upper, Math.max(lower, sceneStarts[i]));
-      }
-
-      const calibratedClips = clips.map((clip, idx) => ({
-        ...clip,
-        durationSec: Math.max(minGap, sceneStarts[idx + 1] - sceneStarts[idx]),
-      }));
-      return {
-        clips: calibratedClips,
-        wordTimingsByScene,
-        hasRealAudioSync: true,
-      };
-    }
-  }
-
-  // Pure proportional fallback (no Whisper/Gemini/silence metadata supplied)
-  const scaled = calibrateClipDurations(clips, safeTotal);
+  // Tier 4: Pure spoken-word proportional fallback (guaranteed scene-by-scene coverage across [0, safeTotal])
+  const scaled = baselineClips;
   const wordTimingsByScene: WordTimestamp[][] = [];
   let cursorSec = 0;
   for (let i = 0; i < scaled.length; i++) {
@@ -430,12 +553,14 @@ export function buildSynchronizedSrt(
     whisperWords?: WordTimestamp[];
     speechIntervals?: AudioSpeechInterval[];
     geminiSceneTimings?: SceneTimingHint[];
+    precomputedTimeline?: AlignedClipTimeline;
   }
 ): string {
   const totalDur =
     options?.totalDurationSec ??
     clips.reduce((acc, c) => acc + Math.max(0.5, c.durationSec), 0);
-  const aligned = buildUnifiedAlignedTimeline(clips, totalDur, options);
+  const aligned =
+    options?.precomputedTimeline ?? buildUnifiedAlignedTimeline(clips, totalDur, options);
 
   const entries: string[] = [];
   let index = 1;
@@ -674,6 +799,7 @@ export function buildSynchronizedAss(
     outroBrandingEnabled?: boolean;
     outroBrandingText?: string | null;
     subscribeCtaEnabled?: boolean;
+    precomputedTimeline?: AlignedClipTimeline;
   }
 ): string {
   const isVertical = height > width;
@@ -823,11 +949,13 @@ export function buildSynchronizedAss(
     );
   }
 
-  const aligned = buildUnifiedAlignedTimeline(clips, totalDur, {
-    whisperWords: options?.whisperWords,
-    speechIntervals: options?.speechIntervals,
-    geminiSceneTimings: options?.geminiSceneTimings,
-  });
+  const aligned =
+    options?.precomputedTimeline ??
+    buildUnifiedAlignedTimeline(clips, totalDur, {
+      whisperWords: options?.whisperWords,
+      speechIntervals: options?.speechIntervals,
+      geminiSceneTimings: options?.geminiSceneTimings,
+    });
 
   let globalWordIdx = 0;
 
@@ -1028,17 +1156,32 @@ export async function renderVideoWithFfmpeg(
   };
   const unified = buildUnifiedAlignedTimeline(req.clips, targetTotal, alignOpts);
   const scaledClips = unified.clips;
+  if (scaledClips.length > 0) {
+    const durs = scaledClips.map((c) => c.durationSec);
+    console.info(
+      `[AutoTube Render] Timeline locked: ${scaledClips.length} scenes over ${targetTotal.toFixed(
+        2
+      )}s (sync=${unified.hasRealAudioSync}, min=${Math.min(...durs).toFixed(2)}s, max=${Math.max(
+        ...durs
+      ).toFixed(2)}s, last=${durs[durs.length - 1].toFixed(2)}s)`
+    );
+  }
 
   // 1. Write synchronized SRT, resolution-accurate ASS, and Yashora logo PNG overlays
   const srtPath = resolveConfinedPath(req.workDir, 'subtitles.srt');
   const assPath = resolveConfinedPath(req.workDir, 'subtitles.ass');
-  const srtContent = buildSynchronizedSrt(scaledClips, alignOpts);
+  const srtContent = buildSynchronizedSrt(scaledClips, {
+    ...alignOpts,
+    precomputedTimeline: unified,
+  });
   const assContent = buildSynchronizedAss(
     req.subtitleStyle.enabled && req.subtitleStyle.burnIn ? scaledClips : [],
     width,
     height,
     req.subtitleStyle,
-    alignOpts
+    req.subtitleStyle.enabled && req.subtitleStyle.burnIn
+      ? { ...alignOpts, precomputedTimeline: unified }
+      : alignOpts
   );
   const [, , brandAssets] = await Promise.all([
     fs.writeFile(srtPath, srtContent, 'utf8'),
@@ -1215,6 +1358,9 @@ export async function renderVideoWithFfmpeg(
         `scale=${zpW}:${zpH}:force_original_aspect_ratio=increase`,
         `crop=${zpW}:${zpH}`,
         `zoompan=z='${zoomExpr}':x='${panXExpr}':y='${panYExpr}':d=${frames}:s=${width}x${height}:fps=${fps}`,
+        'setsar=1',
+        `fps=${fps}`,
+        'setpts=PTS-STARTPTS',
         gradeFilter,
       ];
       if (transitionEffect === 'flash' && idx > 0) {
@@ -1246,9 +1392,19 @@ export async function renderVideoWithFfmpeg(
           ...imgOverlay.extraInputs,
           '-frames:v',
           String(clipFrames),
+          '-t',
+          exactClipDurationSec.toFixed(6),
           ...imgOverlay.filterArgs,
+          '-r',
+          String(fps),
+          '-pix_fmt',
+          'yuv420p',
           '-c:v',
           'libx264',
+          '-profile:v',
+          'main',
+          '-level:v',
+          '4.0',
           '-preset',
           x264Preset,
           '-crf',
@@ -1295,9 +1451,12 @@ export async function renderVideoWithFfmpeg(
         filters.push(
           `scale=${slideW}:${slideH}:force_original_aspect_ratio=increase`,
           `crop=${slideW}:${slideH}`,
+          'setsar=1',
+          `tpad=stop_mode=clone:stop_duration=${exactClipDurationSec.toFixed(3)}`,
           `fps=${fps}`,
           'setpts=PTS-STARTPTS',
           `crop=${width}:${height}:'${xExpr}':'${yExpr}'`,
+          'setsar=1',
           gradeFilter
         );
       } else {
@@ -1319,10 +1478,13 @@ export async function renderVideoWithFfmpeg(
         filters.push(
           `scale=${width}:${height}:force_original_aspect_ratio=increase`,
           `crop=${width}:${height}`,
+          'setsar=1',
+          `tpad=stop_mode=clone:stop_duration=${exactClipDurationSec.toFixed(3)}`,
           `fps=${fps}`,
           'setpts=PTS-STARTPTS',
           `scale=w='trunc(${width}*(${zoomScaleExpr})/2)*2':h='trunc(${height}*(${zoomScaleExpr})/2)*2':eval=frame`,
           `crop=${width}:${height}:'(iw-ow)/2':'(ih-oh)/2'`,
+          'setsar=1',
           gradeFilter
         );
       }
@@ -1356,9 +1518,19 @@ export async function renderVideoWithFfmpeg(
           ...vidOverlay.extraInputs,
           '-frames:v',
           String(clipFrames),
+          '-t',
+          exactClipDurationSec.toFixed(6),
           ...vidOverlay.filterArgs,
+          '-r',
+          String(fps),
+          '-pix_fmt',
+          'yuv420p',
           '-c:v',
           'libx264',
+          '-profile:v',
+          'main',
+          '-level:v',
+          '4.0',
           '-preset',
           x264Preset,
           '-crf',
@@ -1733,23 +1905,36 @@ export async function verifyRenderedMp4(filePath: string): Promise<number> {
     '-v',
     'error',
     '-show_entries',
-    'format=duration:stream=codec_type',
+    'format=duration:stream=codec_type,duration,nb_frames',
     '-of',
     'json',
     filePath,
   ]);
 
   const parsed = JSON.parse(stdout) as {
-    streams?: Array<{ codec_type?: string }>;
+    streams?: Array<{ codec_type?: string; duration?: string; nb_frames?: string }>;
     format?: { duration?: string };
   };
   const streams = parsed.streams || [];
-  const hasVideo = streams.some((s) => s.codec_type === 'video');
-  const hasAudio = streams.some((s) => s.codec_type === 'audio');
+  const videoStream = streams.find((s) => s.codec_type === 'video');
+  const audioStream = streams.find((s) => s.codec_type === 'audio');
   const duration = Number(parsed.format?.duration || 0);
 
-  if (!hasVideo || !hasAudio || duration < 1) {
+  if (!videoStream || !audioStream || duration < 1) {
     throw new Error('Rendered MP4 failed quality check (missing video/audio stream or invalid duration).');
+  }
+
+  const videoDur = Number(videoStream.duration || duration);
+  const audioDur = Number(audioStream.duration || duration);
+  if (
+    Number.isFinite(videoDur) &&
+    Number.isFinite(audioDur) &&
+    audioDur > 5 &&
+    videoDur < audioDur * 0.85
+  ) {
+    throw new Error(
+      `Rendered MP4 video stream (${videoDur.toFixed(1)}s) ended prematurely before audio (${audioDur.toFixed(1)}s).`
+    );
   }
   return duration;
 }

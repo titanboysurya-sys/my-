@@ -906,13 +906,26 @@ export async function probeAudioDurationSeconds(filePath: string): Promise<numbe
       '-v',
       'error',
       '-show_entries',
-      'format=duration',
+      'format=duration:stream=duration',
       '-of',
-      'default=noprint_wrappers=1:nokey=1',
+      'json',
       filePath,
     ]);
-    const parsed = Number(stdout.trim());
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 30;
+    const parsed = JSON.parse(stdout) as {
+      format?: { duration?: string };
+      streams?: Array<{ duration?: string }>;
+    };
+    const formatDur = Number(parsed.format?.duration || 0);
+    if (Number.isFinite(formatDur) && formatDur > 0) {
+      return formatDur;
+    }
+    const streamDurs = (parsed.streams || [])
+      .map((s) => Number(s.duration || 0))
+      .filter((d) => Number.isFinite(d) && d > 0);
+    if (streamDurs.length > 0) {
+      return Math.max(...streamDurs);
+    }
+    return 30;
   } catch {
     return 30;
   }

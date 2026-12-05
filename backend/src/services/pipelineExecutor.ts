@@ -1138,6 +1138,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         userId: job.user_id,
         audioPath: localNarrationPath,
         language: project.language,
+        expectedDurationSec: narrationDurationSec,
       });
       if (aligned?.words?.length) {
         whisperWords = aligned.words;

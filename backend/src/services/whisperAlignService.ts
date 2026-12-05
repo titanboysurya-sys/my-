@@ -135,7 +135,120 @@ export function parseSilenceDetectIntervals(
     speech.push({ startSec: cursor, endSec: total });
   }
 
-  return speech.length > 0 ? speech : [{ startSec: 0, endSec: total }];
+  if (speech.length === 0) {
+    return [{ startSec: 0, endSec: total }];
+  }
+
+  return isSpeechIntervalsCoverageValid(speech, total)
+    ? speech
+    : [{ startSec: 0, endSec: total }];
+}
+
+/**
+ * Verifies that detected active speech intervals cover the audio track cleanly without
+ * truncating a quieter opening/tail (which would otherwise compress all scenes early
+ * and freeze the final clip while the voiceover continues).
+ */
+export function isSpeechIntervalsCoverageValid(
+  intervals: AudioSpeechInterval[],
+  totalDurationSec: number
+): boolean {
+  const total = Math.max(0.5, totalDurationSec);
+  const clean = intervals
+    .filter(
+      (iv) =>
+        Number.isFinite(iv.startSec) &&
+        Number.isFinite(iv.endSec) &&
+        iv.endSec > iv.startSec + 0.04
+    )
+    .sort((a, b) => a.startSec - b.startSec);
+  if (clean.length === 0) return false;
+
+  const firstStart = Math.max(0, clean[0].startSec);
+  const lastEnd = Math.min(total, clean[clean.length - 1].endSec);
+  const coveredSpan = lastEnd - firstStart;
+  const totalSpeech = clean.reduce(
+    (acc, iv) => acc + (Math.min(total, iv.endSec) - Math.max(0, iv.startSec)),
+    0
+  );
+
+  // Short clips (< 6s) may legitimately have a brief leading/trailing silence (~1s),
+  // while longer narrations must span across at least 76% of the audio track.
+  if (total < 6) {
+    return totalSpeech >= Math.min(0.4, total * 0.25) && lastEnd >= total * 0.55;
+  }
+  return (
+    firstStart <= total * 0.22 &&
+    lastEnd >= total * 0.78 &&
+    coveredSpan >= total * 0.68 &&
+    totalSpeech >= total * 0.42
+  );
+}
+
+/**
+ * Validates that Whisper word timestamps cover the real narration audio cleanly and are
+ * neither truncated early (common on long Hindi audio) nor collapsed/degenerate (all ~0s).
+ */
+export function isWhisperWordCoverageValid(
+  words: WordTimestamp[],
+  totalDurationSec: number
+): boolean {
+  const total = Math.max(1, totalDurationSec);
+  const clean = words.filter(
+    (w) =>
+      w.word.trim().length > 0 &&
+      Number.isFinite(w.startSec) &&
+      Number.isFinite(w.endSec) &&
+      w.startSec >= 0 &&
+      w.endSec > w.startSec
+  );
+  if (clean.length < 2) return false;
+
+  let minStart = Number.POSITIVE_INFINITY;
+  let maxEnd = 0;
+  const distinctBuckets = new Set<number>();
+  for (const w of clean) {
+    if (w.startSec < minStart) minStart = w.startSec;
+    if (w.endSec > maxEnd) maxEnd = w.endSec;
+    distinctBuckets.add(Math.round(w.startSec * 10)); // 100ms buckets
+  }
+
+  const clampedMaxEnd = Math.min(total, maxEnd);
+  const span = clampedMaxEnd - minStart;
+
+  if (total >= 8) {
+    if (minStart > total * 0.25) return false;
+    if (clampedMaxEnd < total * 0.75) return false;
+    if (span < total * 0.65) return false;
+  } else {
+    if (clampedMaxEnd < total * 0.55 || span < total * 0.4) return false;
+  }
+
+  // Reject collapsed timestamps where most words share the same start time (e.g. start=0)
+  const minDistinct = Math.max(2, Math.min(clean.length, Math.floor(clean.length * 0.25)));
+  if (distinctBuckets.size < minDistinct) return false;
+
+  // Reject if timestamps dramatically exceed the actual audio file length (corrupt header/timestamps)
+  if (maxEnd > total * 1.35 + 3) return false;
+
+  return true;
+}
+
+/**
+ * Expands Whisper segment-level timestamps into approximate word timestamps when
+ * word-level timestamps are missing or collapsed while segment-level coverage is valid.
+ */
+function expandWhisperSegmentsToWords(
+  segments: Array<{ startSec: number; endSec: number; text: string }>
+): WordTimestamp[] {
+  const out: WordTimestamp[] = [];
+  for (const seg of segments) {
+    const words = seg.text.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    const expanded = distributeWordsAcrossSpan(words, seg.startSec, seg.endSec);
+    out.push(...expanded);
+  }
+  return out;
 }
 
 /**
@@ -155,7 +268,8 @@ export async function detectAudioSpeechIntervals(
         '-i',
         audioPath,
         '-af',
-        'silencedetect=noise=-36dB:d=0.14',
+        // -42dB avoids misclassifying quiet/calm Hindi or female TTS sentences as silence
+        'silencedetect=noise=-42dB:d=0.20',
         '-f',
         'null',
         '-',
@@ -170,16 +284,23 @@ export async function detectAudioSpeechIntervals(
 
 /**
  * Extracts exact millisecond-level spoken word timestamps using the user's Groq Whisper API
- * (`whisper-large-v3-turbo`), returning null cleanly if Groq key is not configured or fails.
+ * (`whisper-large-v3-turbo`), returning null cleanly if Groq key is not configured, fails,
+ * or returns truncated/corrupt timestamps that don't cover the full narration audio.
  */
 export async function alignNarrationWithGroqWhisper(params: {
   userId: string;
   audioPath: string;
   language: string;
+  expectedDurationSec?: number;
 }): Promise<WhisperWordAlignment | null> {
   try {
     const cred = await resolveUserProviderKey(params.userId, 'groq');
     if (!cred?.apiKey) return null;
+
+    const expectedDur =
+      params.expectedDurationSec && params.expectedDurationSec > 0
+        ? params.expectedDurationSec
+        : await probeAudioDurationSeconds(params.audioPath);
 
     let uploadBytes = await fs.readFile(params.audioPath);
     let ext = params.audioPath.toLowerCase().endsWith('.mp3') ? 'mp3' : 'wav';
@@ -235,6 +356,8 @@ export async function alignNarrationWithGroqWhisper(params: {
           : null;
 
     const modelsToTry = ['whisper-large-v3-turbo', 'whisper-large-v3'];
+    let segmentFallback: WhisperWordAlignment | null = null;
+
     for (const model of modelsToTry) {
       const form = new FormData();
       form.append('file', new Blob([uploadBytes], { type: mime }), `narration.${ext}`);
@@ -272,7 +395,8 @@ export async function alignNarrationWithGroqWhisper(params: {
           word: String(w.word).trim(),
           startSec: Math.max(0, Number(w.start || 0)),
           endSec: Math.max(Number(w.start || 0) + 0.08, Number(w.end || 0)),
-        }));
+        }))
+        .sort((a, b) => a.startSec - b.startSec);
 
       const segments = (payload.segments || [])
         .filter((s) => typeof s.text === 'string' && s.text.trim().length > 0)
@@ -280,15 +404,45 @@ export async function alignNarrationWithGroqWhisper(params: {
           startSec: Math.max(0, Number(s.start || 0)),
           endSec: Math.max(Number(s.start || 0) + 0.2, Number(s.end || 0)),
           text: String(s.text).trim(),
-        }));
+        }))
+        .sort((a, b) => a.startSec - b.startSec);
 
-      if (words.length > 0) {
+      if (words.length > 0 && isWhisperWordCoverageValid(words, expectedDur)) {
         return {
-          durationSec: Math.max(0, Number(payload.duration || words[words.length - 1].endSec)),
+          durationSec: Math.max(
+            expectedDur,
+            Number(payload.duration || words[words.length - 1].endSec)
+          ),
           words,
           segments,
         };
       }
+
+      // If word-level timestamps failed coverage (e.g. turbo dropped/collapsed timestamps),
+      // keep segment-expanded words as a fallback while still trying whisper-large-v3 next.
+      if (!segmentFallback && segments.length > 0) {
+        const segWords = expandWhisperSegmentsToWords(segments);
+        if (isWhisperWordCoverageValid(segWords, expectedDur)) {
+          segmentFallback = {
+            durationSec: Math.max(
+              expectedDur,
+              Number(payload.duration || segWords[segWords.length - 1].endSec)
+            ),
+            words: segWords,
+            segments,
+          };
+        }
+      }
+
+      console.warn(
+        `[AutoTube Whisper] Model "${model}" returned incomplete/collapsed word coverage (${words.length} words, lastEnd=${
+          words.length ? words[words.length - 1].endSec.toFixed(1) : 0
+        }s vs expected ${expectedDur.toFixed(1)}s); trying next model/fallback.`
+      );
+    }
+
+    if (segmentFallback) {
+      return segmentFallback;
     }
   } catch {
     // Non-fatal: pipeline falls back to Gemini audio alignment / FFmpeg speech bursts
@@ -376,8 +530,14 @@ export function validateSceneTimingHints(
     prevEnd = Math.min(totalDurationSec, endSec);
   }
 
-  const coveredSpan = ordered[ordered.length - 1].endSec - ordered[0].startSec;
-  if (coveredSpan < Math.max(2, totalDurationSec * 0.55)) {
+  const firstStart = ordered[0].startSec;
+  const lastEnd = ordered[ordered.length - 1].endSec;
+  const coveredSpan = lastEnd - firstStart;
+  if (
+    firstStart > totalDurationSec * 0.22 ||
+    lastEnd < totalDurationSec * 0.78 ||
+    coveredSpan < Math.max(2, totalDurationSec * 0.7)
+  ) {
     return null;
   }
   return ordered;
@@ -642,19 +802,28 @@ export function alignFullScriptWordsGlobally(params: {
   const { scriptWords, totalDurationSec } = params;
   if (scriptWords.length === 0) return [];
   const total = Math.max(1, totalDurationSec);
-  const whisper = (params.whisperWords || []).filter((w) => w.word.trim().length > 0);
+  const whisper = (params.whisperWords || [])
+    .filter((w) => w.word.trim().length > 0 && Number.isFinite(w.startSec) && Number.isFinite(w.endSec))
+    .sort((a, b) => a.startSec - b.startSec);
 
-  if (whisper.length >= 2) {
+  // Guard: NEVER allow truncated or collapsed Whisper timestamps (e.g. stopping at 30s on a 180s
+  // voiceover) to compress all scenes into the start and freeze the last clip until the end!
+  if (whisper.length >= 2 && isWhisperWordCoverageValid(whisper, total)) {
     const n = scriptWords.length;
     const m = whisper.length;
 
-    // Monotonic Needleman-Wunsch DP alignment (O(N*M), typically < 2ms for Shorts/Reels)
+    // Monotonic Needleman-Wunsch DP alignment:
+    // - Full O(N*M) for short/medium scripts (n * m <= 250_000)
+    // - Banded DP for long 500-2500+ word scripts so long videos stay word-locked in < 5ms!
+    const anchorForScript = new Int32Array(n).fill(-1);
+    let matchedCount = 0;
+    const GAP_SCRIPT = -0.75;
+    const GAP_WHISPER = -0.65;
+
     if (n * m <= 250_000) {
       const cols = m + 1;
       const dp = new Float32Array((n + 1) * cols);
       const bt = new Uint8Array((n + 1) * cols); // 1=diag, 2=up(skip script), 3=left(skip whisper)
-      const GAP_SCRIPT = -0.75;
-      const GAP_WHISPER = -0.65;
 
       for (let i = 1; i <= n; i++) {
         dp[i * cols] = dp[(i - 1) * cols] + GAP_SCRIPT;
@@ -670,7 +839,6 @@ export function alignFullScriptWordsGlobally(params: {
         const ratioI = (i - 0.5) / n;
         for (let j = 1; j <= m; j++) {
           const sim = tokenMatchScore(sWord, whisper[j - 1].word);
-          // Tiny proportional tie-breaker keeps repeated filler words ("the", "and") aligned locally
           const posBonus = sim > 0 ? Math.max(0, 0.25 - Math.abs(ratioI - (j - 0.5) / m) * 0.5) : 0;
           const diag = dp[(i - 1) * cols + (j - 1)] + sim + posBonus;
           const up = dp[(i - 1) * cols + j] + GAP_SCRIPT;
@@ -689,10 +857,8 @@ export function alignFullScriptWordsGlobally(params: {
         }
       }
 
-      const anchorForScript = new Int32Array(n).fill(-1);
       let i = n;
       let j = m;
-      let matchedCount = 0;
       while (i > 0 && j > 0) {
         const move = bt[i * cols + j];
         if (move === 1) {
@@ -708,71 +874,182 @@ export function alignFullScriptWordsGlobally(params: {
           j--;
         }
       }
+    } else if (n <= 4000 && m <= 5000) {
+      // Banded DP around the proportional diagonal center(i) = round(i * m / n)
+      const halfBand = Math.max(48, Math.min(180, Math.floor(220_000 / Math.max(1, n + 1) / 2)));
+      const bandWidth = halfBand * 2 + 1;
+      const NEG_INF = -1e9;
+      const dp = new Float32Array((n + 1) * bandWidth);
+      const bt = new Uint8Array((n + 1) * bandWidth);
+      dp.fill(NEG_INF);
 
-      // If enough lexical anchors locked on (>= 20% of words or >= 2), interpolate gaps between exact anchors!
-      if (matchedCount >= Math.min(n, Math.max(2, Math.floor(n * 0.2)))) {
-        const result: Array<WordTimestamp | null> = new Array(n).fill(null);
-        const anchorIndices: number[] = [];
-        for (let idx = 0; idx < n; idx++) {
-          const wIdx = anchorForScript[idx];
-          if (wIdx >= 0) {
-            anchorIndices.push(idx);
-            result[idx] = {
-              word: scriptWords[idx],
-              startSec: Math.max(0, whisper[wIdx].startSec),
-              endSec: Math.min(total, Math.max(whisper[wIdx].startSec + 0.08, whisper[wIdx].endSec)),
-            };
+      const center = (i: number) => Math.round((i * m) / n);
+      const idxOf = (i: number, j: number): number => {
+        const offset = j - center(i) + halfBand;
+        if (offset < 0 || offset >= bandWidth) return -1;
+        return i * bandWidth + offset;
+      };
+
+      const startIdx = idxOf(0, 0);
+      if (startIdx >= 0) dp[startIdx] = 0;
+
+      for (let j = 1; j <= Math.min(m, halfBand); j++) {
+        const cur = idxOf(0, j);
+        const prev = idxOf(0, j - 1);
+        if (cur >= 0 && prev >= 0 && dp[prev] > NEG_INF / 2) {
+          dp[cur] = dp[prev] + GAP_WHISPER;
+          bt[cur] = 3;
+        }
+      }
+
+      for (let i = 1; i <= n; i++) {
+        const c = center(i);
+        const jMin = Math.max(0, c - halfBand);
+        const jMax = Math.min(m, c + halfBand);
+        const sWord = scriptWords[i - 1];
+        const ratioI = (i - 0.5) / n;
+
+        for (let j = jMin; j <= jMax; j++) {
+          const cur = idxOf(i, j);
+          if (cur < 0) continue;
+
+          let best = NEG_INF;
+          let move = 0;
+
+          if (j > 0) {
+            const diagPrev = idxOf(i - 1, j - 1);
+            if (diagPrev >= 0 && dp[diagPrev] > NEG_INF / 2) {
+              const sim = tokenMatchScore(sWord, whisper[j - 1].word);
+              const posBonus =
+                sim > 0 ? Math.max(0, 0.25 - Math.abs(ratioI - (j - 0.5) / m) * 0.5) : 0;
+              best = dp[diagPrev] + sim + posBonus;
+              move = 1;
+            }
           }
-        }
 
-        // Fill leading words before first anchor
-        const firstA = anchorIndices[0];
-        if (firstA > 0) {
-          const leadStart = Math.min(whisper[0].startSec, result[firstA]!.startSec);
-          const leadEnd = Math.max(leadStart + 0.08 * firstA, result[firstA]!.startSec);
-          const filled = distributeWordsAcrossSpan(scriptWords.slice(0, firstA), leadStart, leadEnd);
-          for (let k = 0; k < firstA; k++) result[k] = filled[k];
-        }
-
-        // Fill gaps strictly between consecutive anchors
-        for (let a = 0; a < anchorIndices.length - 1; a++) {
-          const leftIdx = anchorIndices[a];
-          const rightIdx = anchorIndices[a + 1];
-          if (rightIdx - leftIdx <= 1) continue;
-          const gapWords = scriptWords.slice(leftIdx + 1, rightIdx);
-          const leftAnchor = result[leftIdx]!;
-          const rightAnchor = result[rightIdx]!;
-          const gapStart = Math.min(leftAnchor.endSec, rightAnchor.startSec);
-          const gapEnd = Math.max(gapStart + 0.08 * gapWords.length, rightAnchor.startSec);
-          const filled = distributeWordsAcrossSpan(gapWords, gapStart, gapEnd);
-          for (let k = 0; k < filled.length; k++) {
-            result[leftIdx + 1 + k] = filled[k];
+          const upPrev = idxOf(i - 1, j);
+          if (upPrev >= 0 && dp[upPrev] > NEG_INF / 2) {
+            const upVal = dp[upPrev] + GAP_SCRIPT;
+            if (upVal > best) {
+              best = upVal;
+              move = 2;
+            }
           }
-        }
 
-        // Fill trailing words after last anchor
-        const lastA = anchorIndices[anchorIndices.length - 1];
-        if (lastA < n - 1) {
-          const tailWords = scriptWords.slice(lastA + 1);
-          const lastWhisperEnd = whisper[m - 1].endSec;
-          const tailStart = result[lastA]!.endSec;
-          const tailEnd = Math.max(tailStart + 0.08 * tailWords.length, Math.min(total, lastWhisperEnd));
-          const filled = distributeWordsAcrossSpan(tailWords, tailStart, tailEnd);
-          for (let k = 0; k < filled.length; k++) {
-            result[lastA + 1 + k] = filled[k];
+          if (j > 0) {
+            const leftPrev = idxOf(i, j - 1);
+            if (leftPrev >= 0 && dp[leftPrev] > NEG_INF / 2) {
+              const leftVal = dp[leftPrev] + GAP_WHISPER;
+              if (leftVal > best) {
+                best = leftVal;
+                move = 3;
+              }
+            }
           }
-        }
 
-        // Guarantee monotonic non-overlapping order
-        const finalized: WordTimestamp[] = [];
-        let prevStart = 0;
-        for (let idx = 0; idx < n; idx++) {
-          const item = result[idx]!;
-          const s = Math.max(prevStart, Math.min(total - 0.08, item.startSec));
-          const e = Math.min(total, Math.max(s + 0.08, item.endSec));
-          finalized.push({ word: item.word, startSec: s, endSec: e });
-          prevStart = s + 0.02;
+          dp[cur] = best;
+          bt[cur] = move;
         }
+      }
+
+      let i = n;
+      let j = m;
+      while (i > 0 && j > 0) {
+        const cur = idxOf(i, j);
+        if (cur < 0) break;
+        const move = bt[cur];
+        if (move === 1) {
+          if (tokenMatchScore(scriptWords[i - 1], whisper[j - 1].word) >= 1.2) {
+            anchorForScript[i - 1] = j - 1;
+            matchedCount++;
+          }
+          i--;
+          j--;
+        } else if (move === 2) {
+          i--;
+        } else if (move === 3) {
+          j--;
+        } else {
+          break;
+        }
+      }
+    }
+
+    // If enough lexical anchors locked on (>= 20% of words or >= 2), interpolate gaps between exact anchors!
+    if (matchedCount >= Math.min(n, Math.max(2, Math.floor(n * 0.2)))) {
+      const result: Array<WordTimestamp | null> = new Array(n).fill(null);
+      const anchorIndices: number[] = [];
+      for (let idx = 0; idx < n; idx++) {
+        const wIdx = anchorForScript[idx];
+        if (wIdx >= 0) {
+          anchorIndices.push(idx);
+          result[idx] = {
+            word: scriptWords[idx],
+            startSec: Math.max(0, whisper[wIdx].startSec),
+            endSec: Math.min(total, Math.max(whisper[wIdx].startSec + 0.08, whisper[wIdx].endSec)),
+          };
+        }
+      }
+
+      // Fill leading words before first anchor
+      const firstA = anchorIndices[0];
+      if (firstA > 0) {
+        const leadStart = Math.min(whisper[0].startSec, result[firstA]!.startSec);
+        const leadEnd = Math.max(leadStart + 0.08 * firstA, result[firstA]!.startSec);
+        const filled = distributeWordsAcrossSpan(scriptWords.slice(0, firstA), leadStart, leadEnd);
+        for (let k = 0; k < firstA; k++) result[k] = filled[k];
+      }
+
+      // Fill gaps strictly between consecutive anchors
+      for (let a = 0; a < anchorIndices.length - 1; a++) {
+        const leftIdx = anchorIndices[a];
+        const rightIdx = anchorIndices[a + 1];
+        if (rightIdx - leftIdx <= 1) continue;
+        const gapWords = scriptWords.slice(leftIdx + 1, rightIdx);
+        const leftAnchor = result[leftIdx]!;
+        const rightAnchor = result[rightIdx]!;
+        const gapStart = Math.min(leftAnchor.endSec, rightAnchor.startSec);
+        const gapEnd = Math.max(gapStart + 0.08 * gapWords.length, rightAnchor.startSec);
+        const filled = distributeWordsAcrossSpan(gapWords, gapStart, gapEnd);
+        for (let k = 0; k < filled.length; k++) {
+          result[leftIdx + 1 + k] = filled[k];
+        }
+      }
+
+      // Fill trailing words after last anchor
+      const lastA = anchorIndices[anchorIndices.length - 1];
+      if (lastA < n - 1) {
+        const tailWords = scriptWords.slice(lastA + 1);
+        const lastWhisperEnd = Math.min(total, whisper[m - 1].endSec);
+        const tailStart = result[lastA]!.endSec;
+        const tailEnd = Math.max(
+          tailStart + 0.08 * tailWords.length,
+          lastWhisperEnd,
+          total * 0.96
+        );
+        const filled = distributeWordsAcrossSpan(
+          tailWords,
+          tailStart,
+          Math.min(total, tailEnd)
+        );
+        for (let k = 0; k < filled.length; k++) {
+          result[lastA + 1 + k] = filled[k];
+        }
+      }
+
+      // Guarantee monotonic non-overlapping order
+      const finalized: WordTimestamp[] = [];
+      let prevStart = 0;
+      for (let idx = 0; idx < n; idx++) {
+        const item = result[idx]!;
+        const s = Math.max(prevStart, Math.min(total - 0.08, item.startSec));
+        const e = Math.min(total, Math.max(s + 0.08, item.endSec));
+        finalized.push({ word: item.word, startSec: s, endSec: e });
+        prevStart = s + 0.02;
+      }
+
+      // Verify the finalized words actually span across the audio instead of collapsing early
+      if (finalized[finalized.length - 1].endSec >= total * 0.72) {
         return finalized;
       }
     }
@@ -790,11 +1067,17 @@ export function alignFullScriptWordsGlobally(params: {
         });
       }
     }
-    return distributeWordsAcrossSpeechIntervals(scriptWords, whisperIntervals, 0, total);
+    if (isSpeechIntervalsCoverageValid(whisperIntervals, total)) {
+      return distributeWordsAcrossSpeechIntervals(scriptWords, whisperIntervals, 0, total);
+    }
   }
 
-  // Tier 3: Map words onto real FFmpeg acoustic speech bursts (ignores leading/trailing silence & pauses)
-  if (params.speechIntervals && params.speechIntervals.length > 0) {
+  // Tier 3: Map words onto validated FFmpeg acoustic speech bursts (ignores leading/trailing silence & pauses)
+  if (
+    params.speechIntervals &&
+    params.speechIntervals.length > 0 &&
+    isSpeechIntervalsCoverageValid(params.speechIntervals, total)
+  ) {
     return distributeWordsAcrossSpeechIntervals(scriptWords, params.speechIntervals, 0, total);
   }
 

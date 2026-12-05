@@ -90,6 +90,8 @@ import {
 import {
   alignFullScriptWordsGlobally,
   distributeWordsAcrossSpeechIntervals,
+  isSpeechIntervalsCoverageValid,
+  isWhisperWordCoverageValid,
   mapScriptWordsToWhisperTimings,
   parseSilenceDetectIntervals,
 } from '../src/services/whisperAlignService.js';
@@ -1827,6 +1829,207 @@ test('Groq TPM governor prevents HTTP 413/429 storms and processes 500-word Hind
   assert.equal(verifyDecisions.size, 18);
   assert.equal(groqVerifyBatches, 3, '18 scenes on Groq must be verified in 3 compact batches of 6');
 });
+
+test('Truncated or collapsed Whisper timestamps and quiet silencedetect tails NEVER crush early scenes or freeze the final clip', () => {
+  // Build a realistic 24-scene, 180-second Hindi script
+  const scenes = Array.from({ length: 24 }, (_, idx) => ({
+    sceneNumber: idx + 1,
+    localMediaPath: `/tmp/clip_${idx + 1}.mp4`,
+    mediaType: (idx % 2 === 0 ? 'image' : 'video') as 'image' | 'video',
+    durationSec: 7.5,
+    subtitleText: `दृश्य ${idx + 1} में यात्री पहाड़ की चोटी पर नया रहस्य खोजता है और आगे बढ़ता है`,
+    transition: 'slide_left',
+  }));
+
+  // Case 1: Groq Whisper stops transcribing at 26s out of a 180s voiceover
+  const truncatedWhisper = Array.from({ length: 80 }, (_, i) => ({
+    word: `word${i}`,
+    startSec: i * 0.3,
+    endSec: i * 0.3 + 0.25,
+  }));
+  assert.equal(
+    isWhisperWordCoverageValid(truncatedWhisper, 180),
+    false,
+    'Whisper covering only 24s of a 180s narration must be rejected'
+  );
+
+  const timelineFromTruncated = buildUnifiedAlignedTimeline(scenes, 180, {
+    whisperWords: truncatedWhisper,
+  });
+  const lastDur1 = timelineFromTruncated.clips[scenes.length - 1].durationSec;
+  const totalDur1 = timelineFromTruncated.clips.reduce((acc, c) => acc + c.durationSec, 0);
+  assert.ok(Math.abs(totalDur1 - 180) < 0.2, `Total duration must equal 180s, got ${totalDur1}`);
+  assert.ok(
+    lastDur1 < 18,
+    `Last scene must NOT freeze/absorb remaining time (expected <18s, got ${lastDur1.toFixed(1)}s)`
+  );
+  assert.ok(
+    timelineFromTruncated.clips.every((c) => c.durationSec >= 4 && c.durationSec <= 12),
+    'Every equal-length scene must play smoothly scene-by-scene across the 180s voiceover'
+  );
+
+  // Case 2: Degenerate Whisper timestamps where all words report startSec=0
+  const collapsedWhisper = Array.from({ length: 120 }, (_, i) => ({
+    word: `token${i}`,
+    startSec: 0,
+    endSec: 0.08,
+  }));
+  assert.equal(isWhisperWordCoverageValid(collapsedWhisper, 180), false);
+  const timelineFromCollapsed = buildUnifiedAlignedTimeline(scenes, 180, {
+    whisperWords: collapsedWhisper,
+  });
+  assert.ok(
+    timelineFromCollapsed.clips[scenes.length - 1].durationSec < 18,
+    'Collapsed zero-timestamp Whisper output must never freeze the final scene'
+  );
+
+  // Case 3: Quiet TTS tail causes FFmpeg silencedetect to mark [25s..180s] as silence
+  const quietTailStderr = [
+    '[silencedetect @ 0x1] silence_start: 25.4',
+    '[silencedetect @ 0x1] silence_end: 179.9 | silence_duration: 154.5',
+  ].join('\n');
+  const parsedIntervals = parseSilenceDetectIntervals(quietTailStderr, 180);
+  assert.equal(parsedIntervals.length, 1);
+  assert.equal(parsedIntervals[0].startSec, 0);
+  assert.equal(parsedIntervals[0].endSec, 180);
+  assert.equal(
+    isSpeechIntervalsCoverageValid([{ startSec: 0, endSec: 25.4 }], 180),
+    false,
+    'Partial speech interval covering only first 25s of 180s must be rejected'
+  );
+
+  const timelineFromPartialSpeech = buildUnifiedAlignedTimeline(scenes, 180, {
+    speechIntervals: [{ startSec: 0, endSec: 25.4 }],
+  });
+  assert.ok(
+    timelineFromPartialSpeech.clips[scenes.length - 1].durationSec < 18,
+    'Partial speech interval must never compress scenes 1..23 into 25s and freeze scene 24'
+  );
+});
+
+test('Banded DP aligns 550+ word scripts (n*m > 250,000) accurately across the full audio duration', () => {
+  const words = Array.from({ length: 560 }, (_, i) => `narratedword${i}`);
+  const totalSec = 224;
+  // Simulate full-coverage Whisper timestamps with slightly faster start and slower ending
+  const whisper = words.map((word, i) => {
+    const progress = i / words.length;
+    const warped = Math.pow(progress, 1.08) * (totalSec - 0.5);
+    return {
+      word,
+      startSec: warped,
+      endSec: Math.min(totalSec, warped + 0.34),
+    };
+  });
+
+  assert.equal(isWhisperWordCoverageValid(whisper, totalSec), true);
+  const aligned = alignFullScriptWordsGlobally({
+    scriptWords: words,
+    totalDurationSec: totalSec,
+    whisperWords: whisper,
+  });
+
+  assert.equal(aligned.length, words.length);
+  // Midpoint word (index 280) and late word (index 520) should track warped Whisper timestamps tightly
+  const midDiff = Math.abs(aligned[280].startSec - whisper[280].startSec);
+  const lateDiff = Math.abs(aligned[520].startSec - whisper[520].startSec);
+  assert.ok(midDiff < 0.8, `Expected banded DP mid-word sync within 0.8s, got ${midDiff.toFixed(2)}s`);
+  assert.ok(lateDiff < 0.8, `Expected banded DP late-word sync within 0.8s, got ${lateDiff.toFixed(2)}s`);
+  assert.ok(aligned[aligned.length - 1].endSec >= totalSec * 0.95);
+});
+
+test('renderVideoWithFfmpeg keeps 1:1 SAR, matching video/audio duration, and evenly paced scene cuts across mixed images and short videos', async () => {
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'autotube_sync_mix_'));
+  try {
+    const narPath = path.join(workDir, 'narration.wav');
+    const img1 = path.join(workDir, 'img1.jpg');
+    const img2 = path.join(workDir, 'img2.jpg');
+    const vid1 = path.join(workDir, 'vid1.mp4');
+    const vid2 = path.join(workDir, 'vid2.mp4');
+
+    await execFileAsync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=16', '-ar', '24000', '-ac', '1', narPath]);
+    await execFileAsync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=c=red:s=800x600:d=1', '-frames:v', '1', img1]);
+    await execFileAsync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=1200x1600:d=1', '-frames:v', '1', img2]);
+    // Intentionally short 1.5s clip at 25fps + non-1:1 SAR clip at 29.97fps to verify uniform concat normalization
+    await execFileAsync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'testsrc=duration=1.5:size=640x360:rate=25', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', vid1]);
+    await execFileAsync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'smptebars=duration=2:size=720x1280:rate=30000/1001', '-vf', 'setsar=4/3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', vid2]);
+
+    // Also pass intentionally truncated Whisper timestamps (only 0s..3s of 16s!) to confirm end-to-end resilience
+    const badWhisper = Array.from({ length: 12 }, (_, i) => ({
+      word: `w${i}`,
+      startSec: i * 0.22,
+      endSec: i * 0.22 + 0.18,
+    }));
+
+    const out = await renderVideoWithFfmpeg({
+      workDir,
+      clips: [
+        { sceneNumber: 1, localMediaPath: img1, mediaType: 'image', durationSec: 4, subtitleText: 'Scene one alpha beta gamma delta', transition: 'punch' },
+        { sceneNumber: 2, localMediaPath: vid1, mediaType: 'video', durationSec: 4, subtitleText: 'Scene two alpha beta gamma delta', transition: 'slide_left' },
+        { sceneNumber: 3, localMediaPath: img2, mediaType: 'image', durationSec: 4, subtitleText: 'Scene three alpha beta gamma delta', transition: 'zoom' },
+        { sceneNumber: 4, localMediaPath: vid2, mediaType: 'video', durationSec: 4, subtitleText: 'Scene four alpha beta gamma delta', transition: 'fade' },
+      ],
+      narrationAudioPath: narPath,
+      totalNarrationDurationSec: 16,
+      whisperWords: badWhisper,
+      format: '9:16',
+      qualityPreset: '720p',
+      subtitleStyle: {
+        enabled: true,
+        burnIn: true,
+        preset: 'mrbeast',
+        fontSize: 44,
+        primaryColor: '#FFFFFF',
+        outlineColor: '#000000',
+        position: 'bottom_safe',
+      },
+      watermarkEnabled: true,
+      watermarkText: 'SyncCheck',
+    });
+
+    const { stdout } = await execFileAsync('ffprobe', [
+      '-v', 'error',
+      '-show_entries', 'format=duration:stream=codec_type,sample_aspect_ratio,duration,nb_frames',
+      '-of', 'json',
+      out.finalVideoPath,
+    ]);
+    const probed = JSON.parse(stdout) as {
+      streams?: Array<{ codec_type?: string; sample_aspect_ratio?: string; duration?: string; nb_frames?: string }>;
+      format?: { duration?: string };
+    };
+    const vStream = probed.streams?.find((s) => s.codec_type === 'video');
+    const aStream = probed.streams?.find((s) => s.codec_type === 'audio');
+    assert.ok(vStream && aStream, 'Both video and audio streams must exist');
+    assert.equal(vStream.sample_aspect_ratio, '1:1', `Expected normalized 1:1 SAR across all segments, got ${vStream.sample_aspect_ratio}`);
+    const vDur = Number(vStream.duration || 0);
+    const aDur = Number(aStream.duration || 0);
+    assert.ok(vDur >= 15.5 && vDur <= 16.5, `Video stream duration must match ~16s, got ${vDur}`);
+    assert.ok(Math.abs(vDur - aDur) < 0.5, `Video (${vDur}s) and audio (${aDur}s) streams must stay locked in duration`);
+
+    // Verify scene cuts (segment keyframes) happen cleanly around 0s, ~4s, ~8s, ~12s — NOT all bunched in 0..3s!
+    const { stdout: kfOut } = await execFileAsync('ffprobe', [
+      '-v', 'error',
+      '-select_streams', 'v:0',
+      '-show_entries', 'packet=pts_time,flags',
+      '-of', 'csv=p=0',
+      out.finalVideoPath,
+    ]);
+    const keyframeTimes = kfOut
+      .split(/\r?\n/)
+      .map((l) => l.trim().split(','))
+      .filter((parts) => parts.length >= 2 && parts[1].includes('K') && parts[0].length > 0)
+      .map((parts) => Number(parts[0]))
+      .filter((n) => Number.isFinite(n));
+    assert.ok(
+      keyframeTimes.some((t) => t >= 3.2 && t <= 4.8) &&
+        keyframeTimes.some((t) => t >= 7.2 && t <= 8.8) &&
+        keyframeTimes.some((t) => t >= 11.2 && t <= 12.8),
+      `Scene cuts must be evenly paced across 0s/4s/8s/12s, got keyframes: ${JSON.stringify(keyframeTimes)}`
+    );
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

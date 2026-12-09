@@ -63,6 +63,19 @@ import {
   runScriptStudioTurn,
   type ScriptStudioSession,
 } from '../src/services/scriptStudioService.js';
+import {
+  extractSceneEmotionBadge,
+  isEmphasisPowerWord,
+  normalizeSubtitleFont,
+  normalizeSubtitleScriptMode,
+  resolveAssFontName,
+  transliterateDevanagariToHinglish,
+} from '../src/services/subtitleEnhancer.js';
+import {
+  buildSceneImagePrompt,
+  normalizeVisualArtStyle,
+  normalizeVisualMatchMode,
+} from '../src/services/geminiVisualService.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -2357,6 +2370,191 @@ test('AI Script Studio preserves persistent project memory, conversation history
   assert.equal(restored.preferredProvider, 'groq');
   assert.ok(restored.memorySummary.includes('ancient diary'));
 });
+
+test('Subtitle Studio 2.0 (CapCut Pill-Box, 1-Word Pop, Hinglish 1-to-1 transliteration, Power-Word emphasis) & Gemini Visual Art Lock work end-to-end', async () => {
+  // 1. Preset, font, script mode, and visual mode normalizers
+  assert.equal(normalizeSubtitlePreset('capcut_pill'), 'capcut_pill');
+  assert.equal(normalizeSubtitlePreset('word_pop'), 'word_pop');
+  assert.equal(normalizeSubtitlePreset('mrbeast'), 'mrbeast');
+  assert.equal(normalizeSubtitleFont('rounded_viral'), 'rounded_viral');
+  assert.equal(normalizeSubtitleFont('unknown_font'), 'auto');
+  assert.equal(normalizeSubtitleScriptMode('hinglish'), 'hinglish');
+  assert.equal(normalizeSubtitleScriptMode('invalid'), 'original');
+  assert.equal(normalizeVisualMatchMode('ai_images'), 'ai_images');
+  assert.equal(normalizeVisualMatchMode('stock_only'), 'stock_only');
+  assert.equal(normalizeVisualMatchMode('something_else'), 'auto_hybrid');
+  assert.equal(normalizeVisualArtStyle('3d_pixar'), '3d_pixar');
+  assert.equal(normalizeVisualArtStyle('dark_horror'), 'dark_horror');
+  assert.equal(normalizeVisualArtStyle('unknown'), 'auto');
+
+  // 2. Font resolution pairs Baloo 2 for Devanagari/rounded_viral and Montserrat/Poppins/Liberation Serif for Latin
+  assert.equal(resolveAssFontName('rounded_viral', 'mrbeast', true), 'Baloo 2');
+  assert.equal(resolveAssFontName('auto', 'capcut_pill', true), 'Baloo 2');
+  assert.equal(resolveAssFontName('auto', 'word_pop', false), 'Montserrat');
+  assert.equal(resolveAssFontName('cinematic_serif', 'cinematic_gold', false), 'Liberation Serif');
+
+  // 3. Deterministic 1-to-1 word-count Devanagari -> Roman Hinglish transliteration preserves Whisper alignment
+  const hindiLine = 'आज हम भारत के 100% असली रहस्य जानेंगे।';
+  const origTokens = hindiLine.split(/\s+/).filter(Boolean);
+  const hinglish = transliterateDevanagariToHinglish(hindiLine);
+  const hinglishTokens = hinglish.split(/\s+/).filter(Boolean);
+  assert.equal(
+    hinglishTokens.length,
+    origTokens.length,
+    `Expected exact 1-to-1 word count (${origTokens.length}), got ${hinglishTokens.length}: "${hinglish}"`
+  );
+  assert.ok(!/[\u0900-\u097F]/.test(hinglish), `Transliterated Hinglish must contain zero Devanagari chars: ${hinglish}`);
+  assert.ok(hinglish.toLowerCase().includes('aaj'), `Expected 'aaj' in "${hinglish}"`);
+  assert.ok(hinglish.includes('100%'), `Expected numbers preserved in "${hinglish}"`);
+
+  // 4. Smart Power-Word detection & emotion badge extraction
+  assert.equal(isEmphasisPowerWord('100%'), true);
+  assert.equal(isEmphasisPowerWord('₹500'), true);
+  assert.equal(isEmphasisPowerWord('खतरनाक'), true);
+  assert.equal(isEmphasisPowerWord('secret'), true);
+  assert.equal(isEmphasisPowerWord('hello'), false);
+  assert.equal(extractSceneEmotionBadge('Shocking secret 😱 revealed')?.label, 'SHOCKING');
+
+  // 5. ASS & SRT generation for CapCut Pill-Box with Hinglish + rounded_viral + keyword emphasis
+  const capcutAss = buildSynchronizedAss(
+    [
+      {
+        sceneNumber: 1,
+        localMediaPath: '/tmp/s1.jpg',
+        mediaType: 'image',
+        durationSec: 4,
+        subtitleText: hindiLine,
+        transition: 'punch',
+      },
+    ],
+    1080,
+    1920,
+    {
+      enabled: true,
+      burnIn: true,
+      preset: 'capcut_pill',
+      fontSize: 44,
+      fontStyle: 'rounded_viral',
+      scriptMode: 'hinglish',
+      keywordEmphasis: true,
+      primaryColor: '#FFFFFF',
+      outlineColor: '#000000',
+      position: 'bottom_safe',
+    }
+  );
+  assert.ok(capcutAss.includes('Baloo 2'), 'CapCut Pill-Box with rounded_viral must use Baloo 2 font');
+  assert.ok(capcutAss.includes('\\xbord') && capcutAss.includes('\\ybord'), 'CapCut Pill-Box must emit pill padding overrides');
+  assert.ok(capcutAss.includes('\\t(0,85,'), 'CapCut Pill-Box must emit spring-pop animation');
+  assert.ok(!/[\u0900-\u097F]/.test(capcutAss), 'Hinglish script mode must transliterate Devanagari inside ASS output');
+
+  const hinglishSrt = buildSynchronizedSrt(
+    [
+      {
+        sceneNumber: 1,
+        localMediaPath: '/tmp/s1.jpg',
+        mediaType: 'image',
+        durationSec: 4,
+        subtitleText: hindiLine,
+        transition: 'cut',
+      },
+    ],
+    { scriptMode: 'hinglish' }
+  );
+  assert.ok(!/[\u0900-\u097F]/.test(hinglishSrt), 'Hinglish SRT must also contain Romanized text');
+  assert.ok(hinglishSrt.toLowerCase().includes('aaj'));
+
+  // 6. ASS generation for 1-Word Kinetic Pop with Power-Word crimson highlight
+  const wordPopAss = buildSynchronizedAss(
+    [
+      {
+        sceneNumber: 1,
+        localMediaPath: '/tmp/s1.jpg',
+        mediaType: 'image',
+        durationSec: 3,
+        subtitleText: 'Watch this 100% secret now',
+        transition: 'punch',
+      },
+    ],
+    1080,
+    1920,
+    {
+      enabled: true,
+      burnIn: true,
+      preset: 'word_pop',
+      fontSize: 44,
+      fontStyle: 'bold_impact',
+      scriptMode: 'original',
+      keywordEmphasis: true,
+      primaryColor: '#FFFFFF',
+      outlineColor: '#000000',
+      position: 'center',
+    }
+  );
+  assert.ok(wordPopAss.includes('\\t(0,80,'), '1-Word Kinetic Pop must emit 80ms spring pop');
+  assert.ok(wordPopAss.includes('&H006D4DFF&'), 'Power words (100% / SECRET) must highlight in bold crimson');
+
+  // 7. Gemini AI Scene Image Prompt builder enforces Character Bible + Art Style + 9:16 + No-Text rule
+  const aiPrompt = buildSceneImagePrompt({
+    sceneDescription: 'Aarav holding a glowing brass lantern inside a misty ancient forest temple',
+    niche: 'Stories',
+    visualArtStyle: '3d_pixar',
+    characterBible: '8-year-old Indian boy Aarav wearing a bright yellow hoodie and brown backpack',
+    format: '9:16',
+  });
+  assert.ok(aiPrompt.includes('Pixar'), 'Prompt must inject 3D Pixar art style directive');
+  assert.ok(aiPrompt.includes('bright yellow hoodie'), 'Prompt must inject Character Bible lock');
+  assert.ok(aiPrompt.includes('9:16'), 'Prompt must specify 9:16 framing');
+  assert.ok(/zero text|no text|zero watermarks/i.test(aiPrompt), 'Prompt must strictly forbid text/watermarks');
+
+  // 8. Real FFmpeg render smoke test verifying libass cleanly renders CapCut Pill-Box + Spring Pop + Hinglish
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'autotube_sub20_'));
+  try {
+    const imgPath = path.join(workDir, 'bg.jpg');
+    const narPath = path.join(workDir, 'nar.wav');
+    await execFileAsync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'color=c=0x101828:s=360x640:d=1', '-frames:v', '1', imgPath,
+    ]);
+    await execFileAsync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=340:duration=4', '-ac', '1', '-ar', '24000', narPath,
+    ]);
+    const out = await renderVideoWithFfmpeg({
+      workDir,
+      clips: [
+        {
+          sceneNumber: 1,
+          localMediaPath: imgPath,
+          mediaType: 'image',
+          durationSec: 4,
+          subtitleText: hindiLine,
+          transition: 'punch',
+        },
+      ],
+      narrationAudioPath: narPath,
+      totalNarrationDurationSec: 4,
+      format: '9:16',
+      qualityPreset: '720p',
+      subtitleStyle: {
+        enabled: true,
+        burnIn: true,
+        preset: 'capcut_pill',
+        fontSize: 44,
+        fontStyle: 'rounded_viral',
+        scriptMode: 'hinglish',
+        keywordEmphasis: true,
+        primaryColor: '#FFFFFF',
+        outlineColor: '#000000',
+        position: 'bottom_safe',
+      },
+      editingPace: 'viral_fast',
+      colorGrade: 'clean',
+    });
+    assert.ok(out.fileSizeBytes > 8_000, 'Rendered CapCut Pill-Box MP4 should be non-trivial');
+    assert.ok(out.durationSec >= 3.6 && out.durationSec <= 4.4);
+  } finally {
+    await fs.rm(workDir, { recursive: true, force: true });
+  }
+});
+
 
 
 

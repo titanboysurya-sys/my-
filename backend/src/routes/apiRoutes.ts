@@ -59,6 +59,15 @@ import {
   type MediaSourceMode,
 } from '../services/mediaSearchService.js';
 import {
+  generateSceneImageWithGemini,
+  normalizeVisualArtStyle,
+  normalizeVisualMatchMode,
+} from '../services/geminiVisualService.js';
+import {
+  normalizeSubtitleFont,
+  normalizeSubtitleScriptMode,
+} from '../services/subtitleEnhancer.js';
+import {
   computeNextScheduledSlotIso,
   extractChannelSchedules,
   resolveEarliestNextRunIso,
@@ -593,10 +602,28 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
         .enum(['studio_clean', 'warm_podcast', 'spiritual_echo', 'cinematic_deep', 'horror_eerie', 'raw'])
         .default('studio_clean'),
       subtitlePreset: z
-        .enum(['mrbeast', 'hormozi', 'neon_glow', 'cinematic_gold', 'classic'])
+        .enum(['mrbeast', 'hormozi', 'capcut_pill', 'word_pop', 'neon_glow', 'cinematic_gold', 'classic'])
         .default('mrbeast'),
       subtitlePosition: z.enum(['bottom_safe', 'center', 'top_safe']).default('bottom_safe'),
       subtitlesEnabled: z.boolean().default(true),
+      subtitleFont: z
+        .enum(['auto', 'bold_impact', 'rounded_viral', 'cinematic_serif', 'clean_modern'])
+        .default('auto'),
+      subtitleScriptMode: z.enum(['original', 'hinglish']).default('original'),
+      keywordEmphasis: z.boolean().default(true),
+      visualMode: z.enum(['auto_hybrid', 'ai_images', 'stock_only']).default('auto_hybrid'),
+      visualArtStyle: z
+        .enum([
+          'auto',
+          'cinematic_realistic',
+          '3d_pixar',
+          'anime_studio',
+          'dark_horror',
+          'vintage_documentary',
+          'spiritual_divine',
+        ])
+        .default('auto'),
+      visionVerify: z.boolean().default(true),
       autoUpload: z.boolean().default(false),
       reviewBeforeUpload: z.boolean().default(true),
       privacyStatus: z.enum(['private', 'unlisted', 'public']).default('private'),
@@ -694,6 +721,9 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
           enabled: body.subtitlesEnabled,
           burn_in: true,
           preset: normalizeSubtitlePreset(body.subtitlePreset),
+          font_style: normalizeSubtitleFont(body.subtitleFont),
+          script_mode: normalizeSubtitleScriptMode(body.subtitleScriptMode),
+          keyword_emphasis: body.keywordEmphasis,
           font_size: 44,
           primary_color: '#FFFFFF',
           highlight_color: '#FFE600',
@@ -735,6 +765,12 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
           subscribe_cta_enabled: body.subscribeCtaEnabled,
           voice_mood: body.voiceMood,
           voice_fx: body.voiceFx,
+          visual_mode: normalizeVisualMatchMode(body.visualMode),
+          visual_art_style: normalizeVisualArtStyle(body.visualArtStyle),
+          vision_verify: body.visionVerify,
+          subtitle_font: normalizeSubtitleFont(body.subtitleFont),
+          subtitle_script_mode: normalizeSubtitleScriptMode(body.subtitleScriptMode),
+          keyword_emphasis: body.keywordEmphasis,
         },
         status: 'queued',
       })
@@ -918,10 +954,28 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
           .enum(['studio_clean', 'warm_podcast', 'spiritual_echo', 'cinematic_deep', 'horror_eerie', 'raw'])
           .default('studio_clean'),
         subtitlePreset: z
-          .enum(['mrbeast', 'hormozi', 'neon_glow', 'cinematic_gold', 'classic'])
+          .enum(['mrbeast', 'hormozi', 'capcut_pill', 'word_pop', 'neon_glow', 'cinematic_gold', 'classic'])
           .default('mrbeast'),
         subtitlePosition: z.enum(['bottom_safe', 'center', 'top_safe']).default('bottom_safe'),
         subtitlesEnabled: z.boolean().default(true),
+        subtitleFont: z
+          .enum(['auto', 'bold_impact', 'rounded_viral', 'cinematic_serif', 'clean_modern'])
+          .default('auto'),
+        subtitleScriptMode: z.enum(['original', 'hinglish']).default('original'),
+        keywordEmphasis: z.boolean().default(true),
+        visualMode: z.enum(['auto_hybrid', 'ai_images', 'stock_only']).default('auto_hybrid'),
+        visualArtStyle: z
+          .enum([
+            'auto',
+            'cinematic_realistic',
+            '3d_pixar',
+            'anime_studio',
+            'dark_horror',
+            'vintage_documentary',
+            'spiritual_divine',
+          ])
+          .default('auto'),
+        visionVerify: z.boolean().default(true),
         autoUpload: z.boolean().default(false),
         reviewBeforeUpload: z.boolean().default(true),
         privacyStatus: z.enum(['private', 'unlisted', 'public']).default('private'),
@@ -996,6 +1050,9 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
             enabled: body.subtitlesEnabled,
             burn_in: true,
             preset: normalizeSubtitlePreset(body.subtitlePreset),
+            font_style: normalizeSubtitleFont(body.subtitleFont),
+            script_mode: normalizeSubtitleScriptMode(body.subtitleScriptMode),
+            keyword_emphasis: body.keywordEmphasis,
             font_size: 44,
             primary_color: '#FFFFFF',
             highlight_color: '#FFE600',
@@ -1037,6 +1094,12 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
             subscribe_cta_enabled: body.subscribeCtaEnabled,
             voice_mood: body.voiceMood,
             voice_fx: body.voiceFx,
+            visual_mode: normalizeVisualMatchMode(body.visualMode),
+            visual_art_style: normalizeVisualArtStyle(body.visualArtStyle),
+            vision_verify: body.visionVerify,
+            subtitle_font: normalizeSubtitleFont(body.subtitleFont),
+            subtitle_script_mode: normalizeSubtitleScriptMode(body.subtitleScriptMode),
+            keyword_emphasis: body.keywordEmphasis,
           },
           status: 'queued',
         })
@@ -1252,10 +1315,28 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
         voiceId: z.string().min(1).max(64).optional(),
         voiceSpeed: z.number().min(0.7).max(1.4).optional(),
         subtitlePreset: z
-          .enum(['mrbeast', 'hormozi', 'neon_glow', 'cinematic_gold', 'classic'])
+          .enum(['mrbeast', 'hormozi', 'capcut_pill', 'word_pop', 'neon_glow', 'cinematic_gold', 'classic'])
           .optional(),
         subtitlePosition: z.enum(['bottom_safe', 'center', 'top_safe']).optional(),
         subtitlesEnabled: z.boolean().optional(),
+        subtitleFont: z
+          .enum(['auto', 'bold_impact', 'rounded_viral', 'cinematic_serif', 'clean_modern'])
+          .optional(),
+        subtitleScriptMode: z.enum(['original', 'hinglish']).optional(),
+        keywordEmphasis: z.boolean().optional(),
+        visualMode: z.enum(['auto_hybrid', 'ai_images', 'stock_only']).optional(),
+        visualArtStyle: z
+          .enum([
+            'auto',
+            'cinematic_realistic',
+            '3d_pixar',
+            'anime_studio',
+            'dark_horror',
+            'vintage_documentary',
+            'spiritual_divine',
+          ])
+          .optional(),
+        visionVerify: z.boolean().optional(),
         mediaSourceMode: z.enum(['all', 'open_source_only', 'api_only']).optional(),
         customMediaUrls: z.array(z.string().max(1024)).max(15).optional(),
         editingPace: z.enum(['viral_fast', 'balanced', 'cinematic']).optional(),
@@ -1327,7 +1408,10 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
     if (
       body.subtitlePreset !== undefined ||
       body.subtitlePosition !== undefined ||
-      body.subtitlesEnabled !== undefined
+      body.subtitlesEnabled !== undefined ||
+      body.subtitleFont !== undefined ||
+      body.subtitleScriptMode !== undefined ||
+      body.keywordEmphasis !== undefined
     ) {
       updates.subtitle_style = {
         ...existingSub,
@@ -1336,6 +1420,15 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
         preset: normalizeSubtitlePreset(
           body.subtitlePreset ?? (typeof existingSub.preset === 'string' ? existingSub.preset : 'mrbeast')
         ),
+        font_style: normalizeSubtitleFont(
+          body.subtitleFont ?? (typeof existingSub.font_style === 'string' ? existingSub.font_style : 'auto')
+        ),
+        script_mode: normalizeSubtitleScriptMode(
+          body.subtitleScriptMode ?? (typeof existingSub.script_mode === 'string' ? existingSub.script_mode : 'original')
+        ),
+        keyword_emphasis:
+          body.keywordEmphasis ??
+          (typeof existingSub.keyword_emphasis === 'boolean' ? existingSub.keyword_emphasis : true),
         position: body.subtitlePosition ?? existingSub.position ?? 'bottom_safe',
       };
     }
@@ -1376,7 +1469,13 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
       body.outroBrandingText !== undefined ||
       body.subscribeCtaEnabled !== undefined ||
       body.voiceMood !== undefined ||
-      body.voiceFx !== undefined
+      body.voiceFx !== undefined ||
+      body.visualMode !== undefined ||
+      body.visualArtStyle !== undefined ||
+      body.visionVerify !== undefined ||
+      body.subtitleFont !== undefined ||
+      body.subtitleScriptMode !== undefined ||
+      body.keywordEmphasis !== undefined
     ) {
       const safeUrls =
         body.customMediaUrls !== undefined
@@ -1421,6 +1520,24 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
           body.subscribeCtaEnabled ?? existingUpload.subscribe_cta_enabled ?? false,
         voice_mood: body.voiceMood ?? existingUpload.voice_mood ?? 'auto',
         voice_fx: body.voiceFx ?? existingUpload.voice_fx ?? 'studio_clean',
+        visual_mode:
+          body.visualMode !== undefined
+            ? normalizeVisualMatchMode(body.visualMode)
+            : existingUpload.visual_mode ?? 'auto_hybrid',
+        visual_art_style:
+          body.visualArtStyle !== undefined
+            ? normalizeVisualArtStyle(body.visualArtStyle)
+            : existingUpload.visual_art_style ?? 'auto',
+        vision_verify: body.visionVerify ?? existingUpload.vision_verify ?? true,
+        subtitle_font:
+          body.subtitleFont !== undefined
+            ? normalizeSubtitleFont(body.subtitleFont)
+            : existingUpload.subtitle_font ?? 'auto',
+        subtitle_script_mode:
+          body.subtitleScriptMode !== undefined
+            ? normalizeSubtitleScriptMode(body.subtitleScriptMode)
+            : existingUpload.subtitle_script_mode ?? 'original',
+        keyword_emphasis: body.keywordEmphasis ?? existingUpload.keyword_emphasis ?? true,
       };
     }
 
@@ -1601,13 +1718,27 @@ apiRouter.post(
           // Option B: direct local image/short video upload from Android Photo Picker
           uploadBase64: z.string().max(16 * 1024 * 1024).optional(),
           mimeType: z.string().max(64).optional(),
+          // Option C: 1-tap Gemini AI Scene Image Generation using user's Gemini API key
+          generateWithAi: z.boolean().optional(),
+          aiPrompt: z.string().max(600).optional(),
+          visualArtStyle: z
+            .enum([
+              'auto',
+              'cinematic_realistic',
+              '3d_pixar',
+              'anime_studio',
+              'dark_horror',
+              'vintage_documentary',
+              'spiritual_divine',
+            ])
+            .optional(),
           updatedKeyword: z.string().max(150).optional(),
           autoRerender: z.boolean().default(true),
         })
         .parse(req.body || {});
 
-      if (!body.downloadUrl && !body.uploadBase64) {
-        res.status(400).json({ error: 'Provide either a selected clip downloadUrl or uploadBase64.' });
+      if (!body.downloadUrl && !body.uploadBase64 && !body.generateWithAi) {
+        res.status(400).json({ error: 'Provide downloadUrl, uploadBase64, or generateWithAi: true.' });
         return;
       }
 
@@ -1615,13 +1746,13 @@ apiRouter.post(
       const [{ data: project }, { data: scene }] = await Promise.all([
         supabase
           .from('projects')
-          .select('id, narration_audio_path')
+          .select('id, narration_audio_path, format, niche, topic, upload_config')
           .eq('id', projectId)
           .eq('user_id', userId)
           .maybeSingle(),
         supabase
           .from('scenes')
-          .select('id, scene_number, primary_keyword, search_keywords')
+          .select('id, scene_number, narration, visual_description, primary_keyword, search_keywords')
           .eq('id', sceneId)
           .eq('project_id', projectId)
           .eq('user_id', userId)
@@ -1646,7 +1777,52 @@ apiRouter.post(
       let authorName = body.authorName || 'User Selected';
       let sourceLabel = body.sourceLabel || providerKey;
 
-      if (body.uploadBase64) {
+      if (body.generateWithAi) {
+        const projUploadCfg = (project.upload_config || {}) as Record<string, unknown>;
+        const projStyle = normalizeVisualArtStyle(
+          body.visualArtStyle ||
+            (typeof projUploadCfg.visual_art_style === 'string' ? projUploadCfg.visual_art_style : 'auto')
+        );
+        const charBible =
+          typeof projUploadCfg.character_bible === 'string' ? projUploadCfg.character_bible : null;
+        const scenePrompt =
+          (body.aiPrompt || '').trim() ||
+          String(scene.visual_description || '').trim() ||
+          String(scene.primary_keyword || '').trim() ||
+          String(scene.narration || '').trim();
+
+        const generated = await generateSceneImageWithGemini({
+          userId,
+          projectId,
+          sceneId: scene.id,
+          sceneNumber: scene.scene_number,
+          sceneDescription: scenePrompt,
+          narration: String(scene.narration || ''),
+          topic: String(project.topic || ''),
+          niche: String(project.niche || ''),
+          visualArtStyle: projStyle,
+          characterBible: charBible,
+          format: project.format === '16:9' ? '16:9' : project.format === '1:1' ? '1:1' : '9:16',
+          workDir: tempDir,
+        });
+        if (!generated) {
+          res.status(400).json({
+            error:
+              'Gemini AI image generation unavailable. Connect your Gemini API key in API Settings or pick a stock clip.',
+          });
+          return;
+        }
+        storagePath = generated.storagePath;
+        sha256 = generated.sha256;
+        sizeBytes = generated.sizeBytes;
+        resolvedMediaType = 'image';
+        providerKey = 'ai_generated';
+        externalId = generated.candidate.externalId;
+        originalUrl = generated.candidate.originalUrl;
+        downloadUrl = generated.candidate.downloadUrl;
+        authorName = `Gemini AI (${generated.modelUsed})`;
+        sourceLabel = 'Gemini AI Image';
+      } else if (body.uploadBase64) {
         const cleanB64 = body.uploadBase64.replace(/^data:[^;]+;base64,/, '');
         const rawBuf = Buffer.from(cleanB64, 'base64');
         if (rawBuf.length < 256 || rawBuf.length > 11 * 1024 * 1024) {

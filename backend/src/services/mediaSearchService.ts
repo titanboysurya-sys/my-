@@ -1705,6 +1705,23 @@ export async function downloadAndPersistMedia(params: {
     }
   }
 
+  if (params.candidate.downloadUrl.startsWith('storage://source-media/')) {
+    const directStoragePath = params.candidate.downloadUrl.slice('storage://source-media/'.length);
+    const { data: blob, error } = await supabase.storage
+      .from('source-media')
+      .download(directStoragePath);
+    if (!error && blob) {
+      const buf = Buffer.from(await blob.arrayBuffer());
+      await fs.writeFile(localFilePath, buf);
+      return {
+        localFilePath,
+        storagePath: directStoragePath,
+        sha256: computeSha256(buf),
+        sizeBytes: buf.length,
+      };
+    }
+  }
+
   // Validate outbound URL (plus DNS check for user/openverse links) before streaming to disk
   const guardKind = params.candidate.isUserSuppliedUrl ? 'user_media' : 'media';
   const safeUrl = await assertSafeExternalUrlAsync(params.candidate.downloadUrl, guardKind);

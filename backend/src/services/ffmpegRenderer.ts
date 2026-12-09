@@ -25,6 +25,15 @@ import {
   type WatermarkPosition,
   type WatermarkSize,
 } from './brandWatermarkGenerator.js';
+import {
+  isEmphasisPowerWord,
+  normalizeSubtitleFont,
+  normalizeSubtitleScriptMode,
+  resolveAssFontName,
+  transliterateDevanagariToHinglish,
+  type SubtitleFontId,
+  type SubtitleScriptMode,
+} from './subtitleEnhancer.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -40,6 +49,8 @@ export interface TimelineSceneClip {
 export type SubtitlePresetId =
   | 'mrbeast'
   | 'hormozi'
+  | 'capcut_pill'
+  | 'word_pop'
   | 'neon_glow'
   | 'cinematic_gold'
   | 'classic';
@@ -140,6 +151,9 @@ export interface SubtitleStyleConfig {
   enabled: boolean;
   burnIn: boolean;
   preset?: SubtitlePresetId;
+  fontStyle?: SubtitleFontId;
+  scriptMode?: SubtitleScriptMode;
+  keywordEmphasis?: boolean;
   fontSize: number;
   primaryColor: string;
   highlightColor?: string;
@@ -586,6 +600,7 @@ export function buildSynchronizedSrt(
     speechIntervals?: AudioSpeechInterval[];
     geminiSceneTimings?: SceneTimingHint[];
     precomputedTimeline?: AlignedClipTimeline;
+    scriptMode?: SubtitleScriptMode;
   }
 ): string {
   const totalDur =
@@ -593,12 +608,14 @@ export function buildSynchronizedSrt(
     clips.reduce((acc, c) => acc + Math.max(0.5, c.durationSec), 0);
   const aligned =
     options?.precomputedTimeline ?? buildUnifiedAlignedTimeline(clips, totalDur, options);
+  const useHinglish = normalizeSubtitleScriptMode(options?.scriptMode) === 'hinglish';
 
   const entries: string[] = [];
   let index = 1;
 
   for (let sceneIdx = 0; sceneIdx < aligned.clips.length; sceneIdx++) {
-    const cleanSubtitle = sanitizeSubtitleDisplayText(aligned.clips[sceneIdx].subtitleText || '');
+    const rawClean = sanitizeSubtitleDisplayText(aligned.clips[sceneIdx].subtitleText || '');
+    const cleanSubtitle = useHinglish ? transliterateDevanagariToHinglish(rawClean) : rawClean;
     const chunks = splitCaptionChunks(cleanSubtitle, 5);
     const sceneWords = aligned.wordTimingsByScene[sceneIdx] || [];
     if (chunks.length === 0 || sceneWords.length === 0) continue;
@@ -628,6 +645,15 @@ export function normalizeSubtitlePreset(raw?: string | null): SubtitlePresetId {
       return 'mrbeast';
     case 'hormozi':
       return 'hormozi';
+    case 'capcut_pill':
+    case 'capcut':
+    case 'pill_box':
+    case 'pill':
+      return 'capcut_pill';
+    case 'word_pop':
+    case 'one_word':
+    case 'kinetic':
+      return 'word_pop';
     case 'neon_glow':
     case 'neon':
       return 'neon_glow';
@@ -658,6 +684,10 @@ interface ResolvedAssPreset {
   maxWordsVertical: number;
   maxWordsHorizontal: number;
   dynamicWordHighlight: boolean;
+  springPopAnimation: boolean;
+  pillBoxMode: boolean;
+  pillBgColorsHex?: string[];
+  neonBlurPx?: number;
 }
 
 function resolveAssPreset(style: SubtitleStyleConfig): ResolvedAssPreset {
@@ -675,10 +705,12 @@ function resolveAssPreset(style: SubtitleStyleConfig): ResolvedAssPreset {
         outlineMultiplier: 0.125,
         shadowMultiplier: 0.08,
         uppercaseLatin: true,
-        wordPopScale: 112,
+        wordPopScale: 114,
         maxWordsVertical: 3,
         maxWordsHorizontal: 4,
         dynamicWordHighlight: true,
+        springPopAnimation: true,
+        pillBoxMode: false,
       };
     case 'hormozi':
       return {
@@ -692,10 +724,51 @@ function resolveAssPreset(style: SubtitleStyleConfig): ResolvedAssPreset {
         outlineMultiplier: 0.115,
         shadowMultiplier: 0.075,
         uppercaseLatin: true,
-        wordPopScale: 110,
+        wordPopScale: 112,
         maxWordsVertical: 3,
         maxWordsHorizontal: 4,
         dynamicWordHighlight: true,
+        springPopAnimation: true,
+        pillBoxMode: false,
+      };
+    case 'capcut_pill':
+      return {
+        preset,
+        primaryHex: '#101218',
+        highlightColorsHex: ['#101218', '#FFFFFF', '#101218'],
+        outlineHex: '#FFE600',
+        backAss: '&H0000E6FF',
+        borderStyle: 3,
+        fontMultiplier: 1.12,
+        outlineMultiplier: 0.18,
+        shadowMultiplier: 0.0,
+        uppercaseLatin: true,
+        wordPopScale: 112,
+        maxWordsVertical: 2,
+        maxWordsHorizontal: 3,
+        dynamicWordHighlight: true,
+        springPopAnimation: true,
+        pillBoxMode: true,
+        pillBgColorsHex: ['#FFE600', '#0066FF', '#39FF14'],
+      };
+    case 'word_pop':
+      return {
+        preset,
+        primaryHex: '#FFFFFF',
+        highlightColorsHex: ['#FFE600', '#00F0FF', '#FF3B6B', '#39FF14'],
+        outlineHex: '#000000',
+        backAss: '&HA8000000',
+        borderStyle: 1,
+        fontMultiplier: 1.32,
+        outlineMultiplier: 0.135,
+        shadowMultiplier: 0.09,
+        uppercaseLatin: true,
+        wordPopScale: 118,
+        maxWordsVertical: 1,
+        maxWordsHorizontal: 1,
+        dynamicWordHighlight: true,
+        springPopAnimation: true,
+        pillBoxMode: false,
       };
     case 'neon_glow':
       return {
@@ -709,10 +782,13 @@ function resolveAssPreset(style: SubtitleStyleConfig): ResolvedAssPreset {
         outlineMultiplier: 0.11,
         shadowMultiplier: 0.09,
         uppercaseLatin: true,
-        wordPopScale: 108,
+        wordPopScale: 110,
         maxWordsVertical: 3,
         maxWordsHorizontal: 5,
         dynamicWordHighlight: true,
+        springPopAnimation: true,
+        pillBoxMode: false,
+        neonBlurPx: 2.2,
       };
     case 'cinematic_gold':
       return {
@@ -726,10 +802,12 @@ function resolveAssPreset(style: SubtitleStyleConfig): ResolvedAssPreset {
         outlineMultiplier: 0.08,
         shadowMultiplier: 0.0,
         uppercaseLatin: false,
-        wordPopScale: 104,
+        wordPopScale: 105,
         maxWordsVertical: 4,
         maxWordsHorizontal: 6,
         dynamicWordHighlight: true,
+        springPopAnimation: false,
+        pillBoxMode: false,
       };
     case 'classic':
     default:
@@ -748,6 +826,8 @@ function resolveAssPreset(style: SubtitleStyleConfig): ResolvedAssPreset {
         maxWordsVertical: 4,
         maxWordsHorizontal: 6,
         dynamicWordHighlight: false,
+        springPopAnimation: false,
+        pillBoxMode: false,
       };
   }
 }
@@ -911,6 +991,14 @@ export function buildSynchronizedAss(
   const outroKickerSize = brandLayout.outroLayout?.kickerFontSize ?? 18;
   const outroTitleSize = brandLayout.outroLayout?.titleFontSize ?? 30;
 
+  const scriptMode = normalizeSubtitleScriptMode(style.scriptMode);
+  const useHinglish = scriptMode === 'hinglish';
+  const fontStyle = normalizeSubtitleFont(style.fontStyle);
+  const keywordEmphasisEnabled = style.keywordEmphasis !== false;
+  const combinedRawSample = clips.map((c) => c.subtitleText || '').join(' ');
+  const hasDevanagariCaption = !useHinglish && /[\u0900-\u097F]/.test(combinedRawSample);
+  const captionFontName = resolveAssFontName(fontStyle, resolved.preset, hasDevanagariCaption);
+
   const header = [
     '[Script Info]',
     'ScriptType: v4.00+',
@@ -921,7 +1009,7 @@ export function buildSynchronizedAss(
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Default,Noto Sans,${fontSize},${primaryAss},${highlightAssList[0]},${outlineAss},${resolved.backAss},-1,0,0,0,100,100,0,0,${resolved.borderStyle},${outlinePx},${shadowPx},${alignment},${marginH},${marginH},${marginV},1`,
+    `Style: Default,${captionFontName},${fontSize},${primaryAss},${highlightAssList[0]},${outlineAss},${resolved.backAss},-1,0,0,0,100,100,0,0,${resolved.borderStyle},${outlinePx},${shadowPx},${alignment},${marginH},${marginH},${marginV},1`,
     `Style: HookBanner,Noto Sans,${hookFontSize},&H0000E6FF,&H00FFFFFF,&H00000000,&HB0090D16,-1,0,0,0,100,100,0,0,3,${Math.max(2, Math.round(hookFontSize * 0.14))},0,8,${marginH},${marginH},${hookMarginV},1`,
     `Style: WatermarkBg,Noto Sans,10,&H${wmBgAlpha}140D0B,&H${wmBgAlpha}140D0B,&H${wmBorderAlpha}FFF000,&HFF000000,0,0,0,0,100,100,0,0,1,1.5,0,7,0,0,0,1`,
     `Style: Watermark,Noto Sans,${wmFontSize},&H${wmTextAlpha}FFFFFF,&H${wmTextAlpha}F8BD38,&H85000000,&H90000000,-1,0,0,0,100,100,0.4,0,1,1.5,1,4,0,0,0,1`,
@@ -989,10 +1077,15 @@ export function buildSynchronizedAss(
       geminiSceneTimings: options?.geminiSceneTimings,
     });
 
+  const emphasisPowerAss = hexToAssColor('#FF4D6D', '00');
+  const pillBgAssList = (resolved.pillBgColorsHex || ['#FFE600']).map((hex) => hexToAssColor(hex, '00'));
+  const neonBlurTag = resolved.neonBlurPx ? `\\blur${resolved.neonBlurPx}` : '';
+
   let globalWordIdx = 0;
 
   for (let sceneIdx = 0; sceneIdx < aligned.clips.length; sceneIdx++) {
-    const cleanSubtitle = sanitizeSubtitleDisplayText(aligned.clips[sceneIdx].subtitleText || '');
+    const rawCleanSub = sanitizeSubtitleDisplayText(aligned.clips[sceneIdx].subtitleText || '');
+    const cleanSubtitle = useHinglish ? transliterateDevanagariToHinglish(rawCleanSub) : rawCleanSub;
     const chunks = splitCaptionChunks(cleanSubtitle, maxWords);
     const sceneWordTimings = aligned.wordTimingsByScene[sceneIdx] || [];
     if (chunks.length === 0 || sceneWordTimings.length === 0) continue;
@@ -1019,10 +1112,37 @@ export function buildSynchronizedAss(
       const chunkStart = chunkTimings[0].startSec;
       const chunkEnd = Math.max(chunkStart + 0.24, chunkTimings[chunkTimings.length - 1].endSec);
 
-      if (!resolved.dynamicWordHighlight || chunkWords.length === 1) {
+      // CapCut Pill-Box & 1-Word Kinetic Pop / Single-word chunks with crisp Spring Pop animation
+      if (!resolved.dynamicWordHighlight || chunkWords.length === 1 || resolved.pillBoxMode) {
+        if (resolved.pillBoxMode) {
+          const paletteIdx = (globalWordIdx + ci) % pillBgAssList.length;
+          const pillBgAss = pillBgAssList[paletteIdx];
+          const pillTextAss = highlightAssList[paletteIdx % highlightAssList.length];
+          const xPad = Math.max(10, Math.round(fontSize * 0.28));
+          const yPad = Math.max(6, Math.round(fontSize * 0.14));
+          const springAnim = `\\fscx92\\fscy92\\t(0,85,\\fscx112\\fscy112)\\t(85,180,\\fscx100\\fscy100)`;
+          const textOut = `{\\3c${pillBgAss}&\\4c${pillBgAss}&\\xbord${xPad}\\ybord${yPad}\\c${pillTextAss}&${springAnim}}${chunkWords.join(' ')}`;
+          dialogueLines.push(
+            `Dialogue: 0,${formatAssTime(chunkStart)},${formatAssTime(chunkEnd)},Default,,0,0,0,,${textOut}`
+          );
+          globalWordIdx += chunkWords.length;
+          continue;
+        }
+
+        const isPower = keywordEmphasisEnabled && isEmphasisPowerWord(chunkWords[0]);
+        const activeColor = isPower
+          ? emphasisPowerAss
+          : highlightAssList[globalWordIdx % highlightAssList.length];
+        const peakScale = Math.min(130, resolved.wordPopScale + (isPower ? 6 : 0));
+        const animTag = resolved.springPopAnimation
+          ? `\\fscx88\\fscy88\\t(0,80,\\fscx${peakScale}\\fscy${peakScale})\\t(80,175,\\fscx104\\fscy104)`
+          : resolved.wordPopScale > 100
+            ? `\\fscx${resolved.wordPopScale}\\fscy${resolved.wordPopScale}`
+            : '';
+
         const textOut =
           resolved.dynamicWordHighlight && chunkWords.length === 1
-            ? `{\\c${highlightAssList[globalWordIdx % highlightAssList.length]}&\\fscx${resolved.wordPopScale}\\fscy${resolved.wordPopScale}}${chunkWords[0]}{\\r}`
+            ? `{${neonBlurTag}\\c${activeColor}&${animTag}}${chunkWords[0]}{\\r}`
             : chunkWords.join(' ');
         dialogueLines.push(
           `Dialogue: 0,${formatAssTime(chunkStart)},${formatAssTime(chunkEnd)},Default,,0,0,0,,${textOut}`
@@ -1040,14 +1160,27 @@ export function buildSynchronizedAss(
             ? nextTiming.startSec
             : Math.max(wStart + 0.1, timing.endSec);
 
-        const hlColor = highlightAssList[(globalWordIdx + wi) % highlightAssList.length];
-        const popTag =
-          resolved.wordPopScale > 100
+        const activeIsPower = keywordEmphasisEnabled && isEmphasisPowerWord(chunkWords[wi]);
+        const hlColor = activeIsPower
+          ? emphasisPowerAss
+          : highlightAssList[(globalWordIdx + wi) % highlightAssList.length];
+        const peakScale = Math.min(126, resolved.wordPopScale + (activeIsPower ? 5 : 0));
+        const popTag = resolved.springPopAnimation
+          ? `\\t(0,80,\\fscx${peakScale}\\fscy${peakScale})\\t(80,180,\\fscx${Math.max(104, resolved.wordPopScale - 4)}\\fscy${Math.max(104, resolved.wordPopScale - 4)})`
+          : resolved.wordPopScale > 100
             ? `\\fscx${resolved.wordPopScale}\\fscy${resolved.wordPopScale}`
             : '';
 
         const renderedLine = chunkWords
-          .map((w, idx) => (idx === wi ? `{\\c${hlColor}&${popTag}}${w}{\\r}` : w))
+          .map((w, idx) => {
+            if (idx === wi) {
+              return `{${neonBlurTag}\\c${hlColor}&${popTag}}${w}{\\r}`;
+            }
+            if (keywordEmphasisEnabled && isEmphasisPowerWord(w)) {
+              return `{\\c${highlightAssList[0]}&}${w}{\\r}`;
+            }
+            return w;
+          })
           .join(' ');
 
         dialogueLines.push(
@@ -1246,6 +1379,7 @@ export async function renderVideoWithFfmpeg(
   const srtContent = buildSynchronizedSrt(scaledClips, {
     ...alignOpts,
     precomputedTimeline: unified,
+    scriptMode: req.subtitleStyle.scriptMode,
   });
   const assContent = buildSynchronizedAss(
     req.subtitleStyle.enabled && req.subtitleStyle.burnIn ? scaledClips : [],

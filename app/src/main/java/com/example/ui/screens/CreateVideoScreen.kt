@@ -50,6 +50,7 @@ import com.example.ui.components.StudioTimePickerDialog
 import com.example.ui.components.SubtitleStyleSelectorSection
 import com.example.ui.components.VideoWatermarkQuickToggleRow
 import com.example.ui.components.ViralProductionControlsSection
+import com.example.ui.components.VisualPrecisionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
 import com.example.ui.components.defaultCountryForLanguage
@@ -122,6 +123,12 @@ fun CreateVideoScreen(
     var subtitlesEnabled by rememberSaveable { mutableStateOf(true) }
     var selectedSubtitlePreset by rememberSaveable { mutableStateOf("mrbeast") }
     var selectedSubtitlePosition by rememberSaveable { mutableStateOf("bottom_safe") }
+    var selectedSubtitleFont by rememberSaveable { mutableStateOf("auto") }
+    var selectedSubtitleScriptMode by rememberSaveable { mutableStateOf("original") }
+    var keywordEmphasis by rememberSaveable { mutableStateOf(true) }
+    var selectedVisualMode by rememberSaveable { mutableStateOf("auto_hybrid") }
+    var selectedVisualArtStyle by rememberSaveable { mutableStateOf("auto") }
+    var visionVerify by rememberSaveable { mutableStateOf(true) }
     var editingPace by rememberSaveable { mutableStateOf("viral_fast") }
     var bgmMood by rememberSaveable { mutableStateOf("auto") }
     var sfxEnabled by rememberSaveable { mutableStateOf(true) }
@@ -370,6 +377,30 @@ fun CreateVideoScreen(
                     onEnabledChange = { subtitlesEnabled = it },
                     onPresetChange = { selectedSubtitlePreset = it },
                     onPositionChange = { selectedSubtitlePosition = it },
+                    selectedFont = selectedSubtitleFont,
+                    selectedScriptMode = selectedSubtitleScriptMode,
+                    keywordEmphasis = keywordEmphasis,
+                    onFontChange = { selectedSubtitleFont = it },
+                    onScriptModeChange = { selectedSubtitleScriptMode = it },
+                    onKeywordEmphasisChange = { keywordEmphasis = it },
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+        }
+
+        item {
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                VisualPrecisionControlsSection(
+                    visualMode = selectedVisualMode,
+                    visualArtStyle = selectedVisualArtStyle,
+                    visionVerify = visionVerify,
+                    onVisualModeChange = { selectedVisualMode = it },
+                    onVisualArtStyleChange = { selectedVisualArtStyle = it },
+                    onVisionVerifyChange = { visionVerify = it },
                     modifier = Modifier.padding(16.dp)
                 )
             }
@@ -526,6 +557,12 @@ fun CreateVideoScreen(
                                 subtitlePreset = selectedSubtitlePreset,
                                 subtitlePosition = selectedSubtitlePosition,
                                 subtitlesEnabled = subtitlesEnabled,
+                                subtitleFont = selectedSubtitleFont,
+                                subtitleScriptMode = selectedSubtitleScriptMode,
+                                keywordEmphasis = keywordEmphasis,
+                                visualMode = selectedVisualMode,
+                                visualArtStyle = selectedVisualArtStyle,
+                                visionVerify = visionVerify,
                                 autoUpload = autoUpload,
                                 reviewBeforeUpload = reviewBeforeUpload,
                                 privacyStatus = privacyStatus,
@@ -597,6 +634,12 @@ fun CreateVideoScreen(
                             subtitlePreset = selectedSubtitlePreset,
                             subtitlePosition = selectedSubtitlePosition,
                             subtitlesEnabled = subtitlesEnabled,
+                            subtitleFont = selectedSubtitleFont,
+                            subtitleScriptMode = selectedSubtitleScriptMode,
+                            keywordEmphasis = keywordEmphasis,
+                            visualMode = selectedVisualMode,
+                            visualArtStyle = selectedVisualArtStyle,
+                            visionVerify = visionVerify,
                             autoUpload = autoUpload,
                             reviewBeforeUpload = reviewBeforeUpload,
                             privacyStatus = if (schedulePublishLater) "private" else privacyStatus,

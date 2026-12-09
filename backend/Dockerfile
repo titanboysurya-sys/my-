@@ -6,10 +6,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     fontconfig \
     fonts-dejavu-core \
+    fonts-liberation \
     fonts-noto-core \
     fonts-lohit-deva \
     ca-certificates \
     curl \
+  && mkdir -p /usr/share/fonts/truetype/yashora \
+  && (curl -fsSL -o /usr/share/fonts/truetype/yashora/Montserrat-Black.ttf "https://raw.githubusercontent.com/google/fonts/main/ofl/montserrat/static/Montserrat-Black.ttf" || true) \
+  && (curl -fsSL -o /usr/share/fonts/truetype/yashora/Poppins-ExtraBold.ttf "https://raw.githubusercontent.com/google/fonts/main/ofl/poppins/Poppins-ExtraBold.ttf" || true) \
+  && (curl -fsSL -o /usr/share/fonts/truetype/yashora/Baloo2-ExtraBold.ttf "https://raw.githubusercontent.com/google/fonts/main/ofl/baloo2/static/Baloo2-ExtraBold.ttf" || true) \
   && fc-cache -f \
   && rm -rf /var/lib/apt/lists/*
 

@@ -79,6 +79,7 @@ import com.example.ui.components.StudioTimePickerDialog
 import com.example.ui.components.SubtitleStyleSelectorSection
 import com.example.ui.components.ThumbnailStudioCard
 import com.example.ui.components.ViralProductionControlsSection
+import com.example.ui.components.VisualPrecisionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
 import com.example.ui.components.downloadVideoToDownloads
@@ -256,6 +257,12 @@ fun ProjectDetailScreen(
         subtitlePreset = editor.editSubtitlePreset,
         subtitlePosition = editor.editSubtitlePosition,
         subtitlesEnabled = editor.editSubtitlesEnabled,
+        subtitleFont = editor.editSubtitleFont,
+        subtitleScriptMode = editor.editSubtitleScriptMode,
+        keywordEmphasis = editor.editKeywordEmphasis,
+        visualMode = editor.editVisualMode,
+        visualArtStyle = editor.editVisualArtStyle,
+        visionVerify = editor.editVisionVerify,
         editingPace = editor.editEditingPace,
         bgmMood = editor.editBgmMood,
         sfxEnabled = editor.editSfxEnabled,
@@ -582,7 +589,28 @@ fun ProjectDetailScreen(
                         selectedPosition = editor.editSubtitlePosition,
                         onEnabledChange = { editor.editSubtitlesEnabled = it },
                         onPresetChange = { editor.editSubtitlePreset = it },
-                        onPositionChange = { editor.editSubtitlePosition = it }
+                        onPositionChange = { editor.editSubtitlePosition = it },
+                        selectedFont = editor.editSubtitleFont,
+                        selectedScriptMode = editor.editSubtitleScriptMode,
+                        keywordEmphasis = editor.editKeywordEmphasis,
+                        onFontChange = { editor.editSubtitleFont = it },
+                        onScriptModeChange = { editor.editSubtitleScriptMode = it },
+                        onKeywordEmphasisChange = { editor.editKeywordEmphasis = it }
+                    )
+                    HorizontalDivider()
+                    VisualPrecisionControlsSection(
+                        visualMode = editor.editVisualMode,
+                        visualArtStyle = editor.editVisualArtStyle,
+                        visionVerify = editor.editVisionVerify,
+                        onVisualModeChange = {
+                            editor.editVisualMode = it
+                            refetchMediaOnRerender = true
+                        },
+                        onVisualArtStyleChange = {
+                            editor.editVisualArtStyle = it
+                            refetchMediaOnRerender = true
+                        },
+                        onVisionVerifyChange = { editor.editVisionVerify = it }
                     )
                     HorizontalDivider()
                     ViralProductionControlsSection(
@@ -752,6 +780,12 @@ private class ProjectDetailEditorState(
     editSubtitlesEnabled: Boolean,
     editSubtitlePreset: String,
     editSubtitlePosition: String,
+    editSubtitleFont: String,
+    editSubtitleScriptMode: String,
+    editKeywordEmphasis: Boolean,
+    editVisualMode: String,
+    editVisualArtStyle: String,
+    editVisionVerify: Boolean,
     editEditingPace: String,
     editBgmMood: String,
     editSfxEnabled: Boolean,
@@ -791,6 +825,12 @@ private class ProjectDetailEditorState(
     var editSubtitlesEnabled by mutableStateOf(editSubtitlesEnabled)
     var editSubtitlePreset by mutableStateOf(editSubtitlePreset)
     var editSubtitlePosition by mutableStateOf(editSubtitlePosition)
+    var editSubtitleFont by mutableStateOf(editSubtitleFont)
+    var editSubtitleScriptMode by mutableStateOf(editSubtitleScriptMode)
+    var editKeywordEmphasis by mutableStateOf(editKeywordEmphasis)
+    var editVisualMode by mutableStateOf(editVisualMode)
+    var editVisualArtStyle by mutableStateOf(editVisualArtStyle)
+    var editVisionVerify by mutableStateOf(editVisionVerify)
     var editEditingPace by mutableStateOf(editEditingPace)
     var editBgmMood by mutableStateOf(editBgmMood)
     var editSfxEnabled by mutableStateOf(editSfxEnabled)
@@ -846,6 +886,18 @@ private fun buildProjectDetailEditorState(
         editSubtitlesEnabled = subMap["enabled"] as? Boolean ?: true,
         editSubtitlePreset = subMap["preset"]?.toString()?.ifBlank { "mrbeast" } ?: "mrbeast",
         editSubtitlePosition = subMap["position"]?.toString()?.ifBlank { "bottom_safe" } ?: "bottom_safe",
+        editSubtitleFont = subMap["font_style"]?.toString()?.ifBlank { null }
+            ?: uploadMap["subtitle_font"]?.toString()?.ifBlank { "auto" }
+            ?: "auto",
+        editSubtitleScriptMode = subMap["script_mode"]?.toString()?.ifBlank { null }
+            ?: uploadMap["subtitle_script_mode"]?.toString()?.ifBlank { "original" }
+            ?: "original",
+        editKeywordEmphasis = (subMap["keyword_emphasis"] as? Boolean)
+            ?: (uploadMap["keyword_emphasis"] as? Boolean)
+            ?: true,
+        editVisualMode = uploadMap["visual_mode"]?.toString()?.ifBlank { "auto_hybrid" } ?: "auto_hybrid",
+        editVisualArtStyle = uploadMap["visual_art_style"]?.toString()?.ifBlank { "auto" } ?: "auto",
+        editVisionVerify = uploadMap["vision_verify"] as? Boolean ?: true,
         editEditingPace = uploadMap["editing_pace"]?.toString()?.ifBlank { "viral_fast" } ?: "viral_fast",
         editBgmMood = uploadMap["bgm_mood"]?.toString()?.ifBlank { "auto" } ?: "auto",
         editSfxEnabled = uploadMap["sfx_enabled"] as? Boolean ?: true,

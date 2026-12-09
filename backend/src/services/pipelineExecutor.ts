@@ -61,6 +61,16 @@ import {
   type SceneTimingHint,
   type WordTimestamp,
 } from './whisperAlignService.js';
+import {
+  generateSceneImageWithGemini,
+  normalizeVisualArtStyle,
+  normalizeVisualMatchMode,
+  verifySceneThumbnailsWithGeminiVision,
+} from './geminiVisualService.js';
+import {
+  normalizeSubtitleFont,
+  normalizeSubtitleScriptMode,
+} from './subtitleEnhancer.js';
 import { uploadVideoToYouTubeResumable } from './youtubeService.js';
 
 export type PipelineStage =
@@ -319,6 +329,12 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       subscribe_cta_enabled?: boolean;
       voice_mood?: string;
       voice_fx?: string;
+      visual_mode?: string;
+      visual_art_style?: string;
+      vision_verify?: boolean;
+      subtitle_font?: string;
+      subtitle_script_mode?: string;
+      keyword_emphasis?: boolean;
     };
 
     const editingPace = normalizeEditingPace(
@@ -331,6 +347,12 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         : normalizeBgmMood(uploadCfgTop.bgm_mood);
     const voiceMood = normalizeVoiceMood(uploadCfgTop.voice_mood);
     const voiceFx = normalizeVoiceFx(uploadCfgTop.voice_fx);
+    const visualMode = normalizeVisualMatchMode(uploadCfgTop.visual_mode);
+    const visualArtStyle = normalizeVisualArtStyle(uploadCfgTop.visual_art_style);
+    const visionVerifyEnabled = uploadCfgTop.vision_verify !== false;
+    const subtitleFont = normalizeSubtitleFont(uploadCfgTop.subtitle_font);
+    const subtitleScriptMode = normalizeSubtitleScriptMode(uploadCfgTop.subtitle_script_mode);
+    const keywordEmphasis = uploadCfgTop.keyword_emphasis !== false;
     const sfxEnabled = uploadCfgTop.sfx_enabled !== false;
     const whisperSyncEnabled = uploadCfgTop.whisper_sync !== false;
     const hookStyle = uploadCfgTop.hook_style || 'viral_retention';
@@ -814,19 +836,66 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       searchInput: SceneMediaSearchInput;
       candidates: ScoredMediaCandidate[];
     }> = [];
-    for (let b = 0; b < pendingSearchTasks.length; b += 3) {
+
+    // Option 1: Direct AI Scene Image Mode (generates art-style-locked custom frames via user's Gemini API key)
+    const remainingSearchTasks: typeof pendingSearchTasks = [];
+    if (visualMode === 'ai_images' && pendingSearchTasks.length > 0) {
+      await updateJobStage(
+        job.id,
+        project.id,
+        'searching_media',
+        39,
+        `Generating custom AI artwork for ${pendingSearchTasks.length} scenes (${visualArtStyle})`,
+        completedStages
+      );
+      for (let b = 0; b < pendingSearchTasks.length; b += 2) {
+        const batch = pendingSearchTasks.slice(b, b + 2);
+        const generated = await Promise.all(
+          batch.map(async (item) => {
+            if (item.searchInput.customMediaUrl) return { item, aiRes: null };
+            const aiRes = await generateSceneImageWithGemini({
+              userId: job.user_id,
+              projectId: project.id,
+              sceneId: item.scene.id,
+              sceneNumber: item.scene.scene_number,
+              sceneDescription: item.scene.visual_description || item.scene.primary_keyword || item.scene.narration,
+              narration: item.scene.narration,
+              topic: resolvedTopic,
+              niche: project.niche,
+              visualArtStyle,
+              characterBible,
+              format: project.format,
+              workDir,
+            }).catch(() => null);
+            return { item, aiRes };
+          })
+        );
+        for (const { item, aiRes } of generated) {
+          if (aiRes) {
+            usedExternalIds.add(aiRes.candidate.externalId);
+            pendingDownloads.push({ scene: item.scene, candidate: aiRes.candidate });
+          } else {
+            remainingSearchTasks.push(item);
+          }
+        }
+      }
+    } else {
+      remainingSearchTasks.push(...pendingSearchTasks);
+    }
+
+    for (let b = 0; b < remainingSearchTasks.length; b += 3) {
       if (b > 0) {
         await new Promise((r) => setTimeout(r, 250));
       }
-      const batch = pendingSearchTasks.slice(b, b + 3);
-      if (pendingSearchTasks.length > 6) {
-        const searchPct = Math.min(40, 38 + Math.round((b / pendingSearchTasks.length) * 2));
+      const batch = remainingSearchTasks.slice(b, b + 3);
+      if (remainingSearchTasks.length > 6) {
+        const searchPct = Math.min(40, 38 + Math.round((b / remainingSearchTasks.length) * 2));
         await updateJobStage(
           job.id,
           project.id,
           'searching_media',
           searchPct,
-          `Finding visuals for scenes ${b + 1}-${Math.min(pendingSearchTasks.length, b + batch.length)} of ${pendingSearchTasks.length}`,
+          `Finding visuals for scenes ${b + 1}-${Math.min(remainingSearchTasks.length, b + batch.length)} of ${remainingSearchTasks.length}`,
           completedStages
         );
       }
@@ -860,10 +929,13 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         completedStages
       );
 
-      const isCartoonProject = isCartoonOrStylizedIntent({
-        niche: project.niche,
-        contentStyle: project.content_style,
-      });
+      const isCartoonProject =
+        visualArtStyle === '3d_pixar' ||
+        visualArtStyle === 'anime_studio' ||
+        isCartoonOrStylizedIntent({
+          niche: project.niche,
+          contentStyle: project.content_style,
+        });
 
       const verificationMap = await verifySceneVisualMatchesWithAI(ai, {
         topic: resolvedTopic,
@@ -884,7 +956,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         })),
         onBatchProgress: async (batchIdx, totalBatches) => {
           if (totalBatches > 1) {
-            const verifyPct = Math.min(43, 41 + Math.round(((batchIdx - 1) / totalBatches) * 2));
+            const verifyPct = Math.min(42, 41 + Math.round(((batchIdx - 1) / totalBatches) * 1));
             await updateJobStage(
               job.id,
               project.id,
@@ -897,35 +969,130 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         },
       });
 
+      // Multimodal Gemini Vision Thumbnail Verification: visually inspects actual candidate frames
+      // so off-topic/mislabeled stock clips are caught before final render (capped at 12 scenes for speed)
+      const visionDecisions = new Map<
+        number,
+        { selectedIdx: number | null; confidence: number; imagePrompt?: string }
+      >();
+      if (visionVerifyEnabled && scenesToVerify.length > 0) {
+        const visionTargets = scenesToVerify
+          .filter(({ candidates }) => candidates.some((c) => Boolean(c.previewImageUrl || c.mediaType === 'image')))
+          .slice(0, 12);
+        if (visionTargets.length > 0) {
+          await updateJobStage(
+            job.id,
+            project.id,
+            'searching_media',
+            42,
+            `Inspecting scene thumbnails with Gemini Vision (${visionTargets.length} scenes)`,
+            completedStages
+          );
+          for (let vb = 0; vb < visionTargets.length; vb += 3) {
+            const vBatch = visionTargets.slice(vb, vb + 3);
+            const results = await Promise.all(
+              vBatch.map(async ({ scene, candidates }) => {
+                const visionPool = candidates
+                  .map((c, idx) => ({
+                    idx,
+                    mediaType: c.mediaType,
+                    previewUrl: c.previewImageUrl || (c.mediaType === 'image' ? c.downloadUrl : ''),
+                    description: c.titleOrTags || c.authorName,
+                  }))
+                  .filter((c) => Boolean(c.previewUrl));
+                if (visionPool.length === 0) return { sceneNumber: scene.scene_number, res: null };
+                const res = await verifySceneThumbnailsWithGeminiVision({
+                  userId: job.user_id,
+                  narration: scene.narration || scene.subtitle_text || '',
+                  visualDescription: scene.visual_description || scene.primary_keyword || '',
+                  candidates: visionPool,
+                }).catch(() => null);
+                return { sceneNumber: scene.scene_number, res };
+              })
+            );
+            for (const { sceneNumber, res } of results) {
+              if (res) {
+                visionDecisions.set(sceneNumber, res);
+              }
+            }
+          }
+        }
+      }
+
       for (const { scene, searchInput, candidates } of scenesToVerify) {
-        const decision = verificationMap.get(scene.scene_number);
+        const textDecision = verificationMap.get(scene.scene_number);
+        const visionDecision = visionDecisions.get(scene.scene_number);
         let chosen: ScoredMediaCandidate | null = null;
 
-        if (decision && decision.selectedIdx !== null && decision.confidence >= 55) {
-          const picked = candidates[decision.selectedIdx];
+        // Vision verification takes priority when available because it actually saw the real image frames
+        if (visionDecision) {
+          if (visionDecision.selectedIdx !== null && visionDecision.confidence >= 60) {
+            const picked = candidates[visionDecision.selectedIdx];
+            if (picked && !usedExternalIds.has(picked.externalId)) {
+              chosen = {
+                ...picked,
+                relevanceScore: Math.max(
+                  picked.relevanceScore,
+                  Math.round((visionDecision.confidence / 100) * 1000) / 1000
+                ),
+              };
+            }
+          }
+        } else if (textDecision && textDecision.selectedIdx !== null && textDecision.confidence >= 55) {
+          const picked = candidates[textDecision.selectedIdx];
           if (picked && !usedExternalIds.has(picked.externalId)) {
             chosen = {
               ...picked,
-              relevanceScore: Math.max(picked.relevanceScore, Math.round((decision.confidence / 100) * 1000) / 1000),
+              relevanceScore: Math.max(
+                picked.relevanceScore,
+                Math.round((textDecision.confidence / 100) * 1000) / 1000
+              ),
             };
           }
         }
 
-        // Fallback to high-confidence lexical match only if AI verifier did not explicitly reject it
-        if (!chosen && !decision) {
+        // Fallback to high-confidence lexical match only if neither Vision nor Text verifier rejected it
+        if (!chosen && !visionDecision && !textDecision) {
           const strongUnused = candidates.find(
             (c) => !usedExternalIds.has(c.externalId) && c.relevanceScore >= (isCartoonProject ? 0.6 : 0.56)
           );
           if (strongUnused) chosen = strongUnused;
         }
 
-        // Targeted rescue: re-search with AI's sharper query or generate exact artwork via AI Horde
+        // Hybrid AI Rescue: when stock candidates were rejected or weak, generate exact custom scene artwork
+        // using the user's Gemini API key with Character Bible + Art Style continuity lock!
+        if (!chosen && visualMode !== 'stock_only') {
+          const geminiRescue = await generateSceneImageWithGemini({
+            userId: job.user_id,
+            projectId: project.id,
+            sceneId: scene.id,
+            sceneNumber: scene.scene_number,
+            sceneDescription:
+              visionDecision?.imagePrompt ||
+              textDecision?.imagePrompt ||
+              scene.visual_description ||
+              scene.primary_keyword ||
+              scene.narration,
+            narration: scene.narration,
+            topic: resolvedTopic,
+            niche: project.niche,
+            visualArtStyle,
+            characterBible,
+            format: project.format,
+            workDir,
+          }).catch(() => null);
+          if (geminiRescue) {
+            chosen = geminiRescue.candidate;
+          }
+        }
+
+        // Targeted rescue: re-search with AI's sharper query or generate artwork via AI Horde
         if (!chosen) {
           chosen = await rescueUnmatchedSceneMedia(
             { ...searchInput, usedExternalIds },
             {
-              refinedQuery: decision?.refinedQuery,
-              imagePrompt: decision?.imagePrompt || scene.visual_description,
+              refinedQuery: textDecision?.refinedQuery,
+              imagePrompt: visionDecision?.imagePrompt || textDecision?.imagePrompt || scene.visual_description,
               fallbackPool: candidates,
             }
           );
@@ -1248,6 +1415,16 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       preset: normalizeSubtitlePreset(
         typeof subCfgRaw.preset === 'string' ? subCfgRaw.preset : 'mrbeast'
       ),
+      fontStyle: normalizeSubtitleFont(
+        typeof subCfgRaw.font_style === 'string' ? subCfgRaw.font_style : subtitleFont
+      ),
+      scriptMode: normalizeSubtitleScriptMode(
+        typeof subCfgRaw.script_mode === 'string' ? subCfgRaw.script_mode : subtitleScriptMode
+      ),
+      keywordEmphasis:
+        typeof subCfgRaw.keyword_emphasis === 'boolean'
+          ? subCfgRaw.keyword_emphasis
+          : keywordEmphasis,
       fontSize: Number(subCfgRaw.font_size || 44),
       primaryColor: String(subCfgRaw.primary_color || '#FFFFFF'),
       highlightColor: String(subCfgRaw.highlight_color || '#FFE600'),

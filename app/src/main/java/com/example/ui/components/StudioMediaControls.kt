@@ -166,6 +166,28 @@ val STUDIO_SUBTITLE_PRESETS = listOf(
         backgroundColor = Color(0xFF121C18)
     ),
     SubtitlePresetOption(
+        id = "capcut_pill",
+        name = "CapCut Pill Box",
+        tagline = "Vibrant colored box behind spoken phrase",
+        previewPrefix = "",
+        previewHighlight = " VIRAL BOX ",
+        previewSuffix = "",
+        baseColor = Color(0xFF101218),
+        highlightColor = Color(0xFF101218),
+        backgroundColor = Color(0xFFFFE600)
+    ),
+    SubtitlePresetOption(
+        id = "word_pop",
+        name = "1-Word Kinetic Pop",
+        tagline = "Giant single-word spring bounce for Reels",
+        previewPrefix = "",
+        previewHighlight = "BOOM!",
+        previewSuffix = "",
+        baseColor = Color(0xFFFFFFFF),
+        highlightColor = Color(0xFF00F0FF),
+        backgroundColor = Color(0xFF161325)
+    ),
+    SubtitlePresetOption(
         id = "neon_glow",
         name = "Neon Cyber",
         tagline = "Electric cyan & magenta glow",
@@ -543,6 +565,12 @@ fun SubtitleStyleSelectorSection(
     onEnabledChange: (Boolean) -> Unit,
     onPresetChange: (String) -> Unit,
     onPositionChange: (String) -> Unit,
+    selectedFont: String = "auto",
+    selectedScriptMode: String = "original",
+    keywordEmphasis: Boolean = true,
+    onFontChange: (String) -> Unit = {},
+    onScriptModeChange: (String) -> Unit = {},
+    onKeywordEmphasisChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -563,9 +591,9 @@ fun SubtitleStyleSelectorSection(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
-                    Text("Colorful Viral Subtitles", style = MaterialTheme.typography.titleMedium)
+                    Text("Viral Subtitles Studio 2.0", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "Word-by-word active color highlight burned into MP4",
+                        text = "Spring-pop animations, CapCut pill-box, Hinglish captions & power-word highlights",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -582,6 +610,7 @@ fun SubtitleStyleSelectorSection(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 STUDIO_SUBTITLE_PRESETS.forEach { preset ->
                     val isSelected = selectedPreset.equals(preset.id, ignoreCase = true)
+                    val accentBorder = if (preset.id == "capcut_pill") preset.backgroundColor else preset.highlightColor
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -590,13 +619,13 @@ fun SubtitleStyleSelectorSection(
                         shape = MaterialTheme.shapes.small,
                         colors = CardDefaults.cardColors(
                             containerColor = if (isSelected)
-                                preset.highlightColor.copy(alpha = 0.12f)
+                                accentBorder.copy(alpha = 0.14f)
                             else
                                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                         ),
                         border = BorderStroke(
                             width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) preset.highlightColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                            color = if (isSelected) accentBorder else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
                         )
                     ) {
                         Row(
@@ -618,7 +647,7 @@ fun SubtitleStyleSelectorSection(
                                         Icon(
                                             imageVector = Icons.Rounded.CheckCircle,
                                             contentDescription = "Selected subtitle preset",
-                                            tint = preset.highlightColor,
+                                            tint = accentBorder,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
@@ -661,6 +690,39 @@ fun SubtitleStyleSelectorSection(
                 }
             }
 
+            Text("Caption Language Script (Hindi Audio -> Hinglish Option)", style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    "original" to "Original Script (हिन्दी / EN)",
+                    "hinglish" to "Roman Hinglish (Aaj hum...)"
+                ).forEach { (mode, label) ->
+                    FilterChip(
+                        selected = selectedScriptMode == mode,
+                        onClick = { onScriptModeChange(mode) },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("subtitle_script_mode_$mode")
+                    )
+                }
+            }
+
+            Text("Caption Font Style", style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    "auto" to "Auto Match",
+                    "bold_impact" to "Bold Impact",
+                    "rounded_viral" to "Rounded Viral (Hindi+EN)",
+                    "clean_modern" to "Clean Modern",
+                    "cinematic_serif" to "Cinematic Serif"
+                ).forEach { (fontId, label) ->
+                    FilterChip(
+                        selected = selectedFont == fontId,
+                        onClick = { onFontChange(fontId) },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("subtitle_font_$fontId")
+                    )
+                }
+            }
+
             Text("Caption Position", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
@@ -676,6 +738,123 @@ fun SubtitleStyleSelectorSection(
                     )
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Smart Power-Word Highlight", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Auto-pops numbers (100%, ₹50) & viral hook words in bold crimson",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = keywordEmphasis,
+                    onCheckedChange = onKeywordEmphasisChange,
+                    modifier = Modifier.testTag("subtitle_keyword_emphasis_switch")
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun VisualPrecisionControlsSection(
+    visualMode: String,
+    visualArtStyle: String,
+    visionVerify: Boolean,
+    onVisualModeChange: (String) -> Unit,
+    onVisualArtStyleChange: (String) -> Unit,
+    onVisionVerifyChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = PipelineCyan,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column {
+                Text("AI Visual Precision & Scene Art Lock", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Gemini Vision frame checks + custom Gemini AI scene artwork for exact script match",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Text("Scene Visual Engine", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                "auto_hybrid" to "Hybrid (Stock + AI Rescue)",
+                "ai_images" to "Gemini AI Art (Every Scene)",
+                "stock_only" to "Stock Clips Only"
+            ).forEach { (id, label) ->
+                FilterChip(
+                    selected = visualMode == id,
+                    onClick = { onVisualModeChange(id) },
+                    label = { Text(label) },
+                    modifier = Modifier.testTag("visual_mode_$id")
+                )
+            }
+        }
+
+        Text("Art Style Consistency Lock", style = MaterialTheme.typography.labelLarge)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                "auto" to "Auto by Niche",
+                "cinematic_realistic" to "8K Cinematic",
+                "3d_pixar" to "3D Pixar",
+                "anime_studio" to "Anime Film",
+                "dark_horror" to "Dark Horror",
+                "vintage_documentary" to "Documentary",
+                "spiritual_divine" to "Spiritual Divine"
+            ).forEach { (id, label) ->
+                FilterChip(
+                    selected = visualArtStyle == id,
+                    onClick = { onVisualArtStyleChange(id) },
+                    label = { Text(label) },
+                    modifier = Modifier.testTag("visual_art_style_$id")
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Gemini Vision Frame Check", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Visually inspects stock thumbnails against spoken lines to reject off-topic clips",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = visionVerify,
+                onCheckedChange = onVisionVerifyChange,
+                modifier = Modifier.testTag("vision_verify_switch")
+            )
         }
     }
 }

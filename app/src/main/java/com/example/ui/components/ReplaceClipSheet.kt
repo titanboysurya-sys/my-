@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -124,6 +125,10 @@ fun ReplaceClipSheet(
     var selectedProvider by remember(scene.id) { mutableStateOf("all") }
     var autoRerender by remember(scene.id) { mutableStateOf(true) }
     var isEncodingLocal by remember { mutableStateOf(false) }
+    var aiImagePrompt by remember(scene.id) {
+        mutableStateOf(scene.visualDescription.ifBlank { scene.primaryKeyword.ifBlank { scene.narration.take(140) } })
+    }
+    var aiArtStyle by remember(scene.id) { mutableStateOf("auto") }
 
     // Automatically run initial search using this scene's prompt when the browser opens
     LaunchedEffect(scene.id) {
@@ -293,6 +298,95 @@ fun ReplaceClipSheet(
                             colors = ButtonDefaults.buttonColors(containerColor = PipelineCyan)
                         ) {
                             Icon(Icons.Rounded.Search, contentDescription = "Search clips")
+                        }
+                    }
+                }
+            }
+
+            // 1-Tap Custom Gemini AI Scene Image Generator
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.small,
+                    colors = CardDefaults.cardColors(containerColor = SignalCrimson.copy(alpha = 0.08f)),
+                    border = BorderStroke(1.dp, SignalCrimson.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = SignalCrimson,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Generate Exact Scene Image (Gemini AI)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        OutlinedTextField(
+                            value = aiImagePrompt,
+                            onValueChange = { aiImagePrompt = it },
+                            label = { Text("Scene Visual Prompt") },
+                            minLines = 2,
+                            maxLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("replace_ai_prompt_input")
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(
+                                "auto" to "Auto",
+                                "cinematic_realistic" to "Cinematic",
+                                "3d_pixar" to "3D Pixar",
+                                "anime_studio" to "Anime",
+                                "dark_horror" to "Horror",
+                                "spiritual_divine" to "Spiritual"
+                            ).forEach { (id, label) ->
+                                FilterChip(
+                                    selected = aiArtStyle == id,
+                                    onClick = { aiArtStyle = id },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("replace_ai_style_$id")
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                onReplace(
+                                    ReplaceSceneMediaRequest(
+                                        generateWithAi = true,
+                                        aiPrompt = aiImagePrompt.trim().takeIf { it.isNotBlank() },
+                                        visualArtStyle = aiArtStyle,
+                                        updatedKeyword = query.trim().takeIf { it.isNotBlank() },
+                                        autoRerender = autoRerender
+                                    )
+                                )
+                            },
+                            enabled = !busy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("replace_clip_generate_ai_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = SignalCrimson)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Generate AI Image for Scene ${scene.sceneNumber}",
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }

@@ -3,7 +3,12 @@ import fs from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { config } from '../config/env.js';
 import { resolveConfinedPath } from '../security/urlGuard.js';
-import { sanitizeSpokenNarration } from './narrationSanitizer.js';
+import { sanitizeSubtitleDisplayText } from './narrationSanitizer.js';
+import {
+  buildVoiceFxAudioFilter,
+  normalizeVoiceFx,
+  type VoiceFxPreset,
+} from './voiceService.js';
 import {
   alignFullScriptWordsGlobally,
   distributeWordsAcrossSpeechIntervals,
@@ -161,6 +166,7 @@ export interface RenderVideoRequest {
   narrationVolume?: number;
   sfxVolume?: number;
   duckingEnabled?: boolean;
+  voiceFx?: VoiceFxPreset;
   sfxEnabled?: boolean;
   hookBoomPath?: string | null;
   whooshPath?: string | null;
@@ -210,7 +216,7 @@ export function calibrateClipDurations(
   if (clips.length === 0) return [];
 
   const weights = clips.map((clip) => {
-    const clean = (clip.subtitleText || '').trim();
+    const clean = sanitizeSubtitleDisplayText(clip.subtitleText || '');
     if (!clean) return Math.max(0.8, clip.durationSec);
     const words = clean.split(/\s+/).filter(Boolean).length;
     const chars = clean.replace(/\s+/g, '').length;
@@ -429,7 +435,7 @@ export function buildUnifiedAlignedTimeline(
     totalDurationSec || clips.reduce((acc, c) => acc + Math.max(0.5, c.durationSec), 0)
   );
   const baselineClips = calibrateClipDurations(clips, safeTotal);
-  const cleanTexts = clips.map((c) => sanitizeSpokenNarration(c.subtitleText || ''));
+  const cleanTexts = clips.map((c) => sanitizeSubtitleDisplayText(c.subtitleText || ''));
   const sceneWordArrays = cleanTexts.map((t) => t.split(/\s+/).filter(Boolean));
   const flatWords = sceneWordArrays.flat();
 
@@ -592,7 +598,7 @@ export function buildSynchronizedSrt(
   let index = 1;
 
   for (let sceneIdx = 0; sceneIdx < aligned.clips.length; sceneIdx++) {
-    const cleanSubtitle = sanitizeSpokenNarration(aligned.clips[sceneIdx].subtitleText || '');
+    const cleanSubtitle = sanitizeSubtitleDisplayText(aligned.clips[sceneIdx].subtitleText || '');
     const chunks = splitCaptionChunks(cleanSubtitle, 5);
     const sceneWords = aligned.wordTimingsByScene[sceneIdx] || [];
     if (chunks.length === 0 || sceneWords.length === 0) continue;
@@ -931,7 +937,7 @@ export function buildSynchronizedAss(
   const maxWords = isVertical ? resolved.maxWordsVertical : resolved.maxWordsHorizontal;
   const dialogueLines: string[] = [];
 
-  const cleanBanner = sanitizeSpokenNarration(options?.hookBannerText || '')
+  const cleanBanner = sanitizeSubtitleDisplayText(options?.hookBannerText || '')
     .replace(/[{}\\]/g, '')
     .trim();
   if (cleanBanner) {
@@ -986,7 +992,7 @@ export function buildSynchronizedAss(
   let globalWordIdx = 0;
 
   for (let sceneIdx = 0; sceneIdx < aligned.clips.length; sceneIdx++) {
-    const cleanSubtitle = sanitizeSpokenNarration(aligned.clips[sceneIdx].subtitleText || '');
+    const cleanSubtitle = sanitizeSubtitleDisplayText(aligned.clips[sceneIdx].subtitleText || '');
     const chunks = splitCaptionChunks(cleanSubtitle, maxWords);
     const sceneWordTimings = aligned.wordTimingsByScene[sceneIdx] || [];
     if (chunks.length === 0 || sceneWordTimings.length === 0) continue;
@@ -1665,13 +1671,15 @@ export async function renderVideoWithFfmpeg(
 
     const audioFmt = 'aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo';
     const narVol = req.narrationVolume ?? 1.05;
+    const voiceFxFilter = buildVoiceFxAudioFilter(normalizeVoiceFx(req.voiceFx));
+    const voiceFxSegment = voiceFxFilter ? `${voiceFxFilter},` : '';
     const useDucking = musicInputIdx !== null && req.duckingEnabled !== false;
     const audioLayers: string[] = ['[nar]'];
-    // FFmpeg filtergraph pads can only be consumed once: split [nar] and re-pin fltp/stereo before sidechaincompress
+    // FFmpeg filtergraph pads can only be consumed once: apply Studio Voice FX + dynaudnorm before ducking split
     filterParts.push(
       useDucking
-        ? `[1:a]${audioFmt},volume=${narVol},dynaudnorm=f=150:g=15,asplit=2[nar][nar_pre];[nar_pre]${audioFmt}[nar_sc]`
-        : `[1:a]${audioFmt},volume=${narVol},dynaudnorm=f=150:g=15[nar]`
+        ? `[1:a]${audioFmt},${voiceFxSegment}volume=${narVol},dynaudnorm=f=150:g=15,asplit=2[nar][nar_pre];[nar_pre]${audioFmt}[nar_sc]`
+        : `[1:a]${audioFmt},${voiceFxSegment}volume=${narVol},dynaudnorm=f=150:g=15[nar]`
     );
 
     if (musicInputIdx !== null) {
@@ -1808,7 +1816,7 @@ export async function generateThumbnailFromVideo(params: {
     params.outputFileName || 'thumbnail_1280x720.jpg'
   );
   const hasNonLatin = /[^\x00-\x7F]/.test(params.headlineText);
-  const safeHeadline = sanitizeSpokenNarration(params.headlineText)
+  const safeHeadline = sanitizeSubtitleDisplayText(params.headlineText)
     .replace(/[':\\]/g, '')
     .replace(/\s+/g, ' ')
     .trim();

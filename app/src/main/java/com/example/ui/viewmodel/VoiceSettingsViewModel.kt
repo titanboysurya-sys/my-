@@ -26,6 +26,8 @@ data class VoiceSettingsUiState(
     val selectedVoiceId: String = "Charon",
     val selectedProvider: String = "gemini_tts",
     val voiceSpeed: Double = 1.0,
+    val voiceMood: String = "auto",
+    val voiceFx: String = "studio_clean",
     val previewLanguage: String = "hi",
     val customSampleText: String = "",
     val genderFilter: String = "all",
@@ -74,6 +76,8 @@ class VoiceSettingsViewModel(
                         selectedProvider = settings.preferredVoiceProvider,
                         selectedVoiceId = settings.preferredVoiceId.ifBlank { "Charon" },
                         voiceSpeed = settings.preferredVoiceSpeed,
+                        voiceMood = settings.preferredVoiceMood.ifBlank { "auto" },
+                        voiceFx = settings.preferredVoiceFx.ifBlank { "studio_clean" },
                         previewLanguage = if (state.previewLanguage.isBlank()) settings.appLanguage else state.previewLanguage
                     )
                 }
@@ -131,7 +135,9 @@ class VoiceSettingsViewModel(
             repository.updateVoiceDefaults(
                 voiceProvider = current.selectedProvider,
                 voiceId = voiceId,
-                voiceSpeed = current.voiceSpeed
+                voiceSpeed = current.voiceSpeed,
+                voiceMood = current.voiceMood,
+                voiceFx = current.voiceFx
             )
         }
     }
@@ -143,7 +149,9 @@ class VoiceSettingsViewModel(
             repository.updateVoiceDefaults(
                 voiceProvider = provider,
                 voiceId = current.selectedVoiceId,
-                voiceSpeed = current.voiceSpeed
+                voiceSpeed = current.voiceSpeed,
+                voiceMood = current.voiceMood,
+                voiceFx = current.voiceFx
             )
         }
     }
@@ -156,7 +164,37 @@ class VoiceSettingsViewModel(
             repository.updateVoiceDefaults(
                 voiceProvider = current.selectedProvider,
                 voiceId = current.selectedVoiceId,
-                voiceSpeed = clamped
+                voiceSpeed = clamped,
+                voiceMood = current.voiceMood,
+                voiceFx = current.voiceFx
+            )
+        }
+    }
+
+    fun setVoiceMood(mood: String) {
+        val current = _uiState.value
+        _uiState.update { it.copy(voiceMood = mood, previewError = null) }
+        viewModelScope.launch {
+            repository.updateVoiceDefaults(
+                voiceProvider = current.selectedProvider,
+                voiceId = current.selectedVoiceId,
+                voiceSpeed = current.voiceSpeed,
+                voiceMood = mood,
+                voiceFx = current.voiceFx
+            )
+        }
+    }
+
+    fun setVoiceFx(fx: String) {
+        val current = _uiState.value
+        _uiState.update { it.copy(voiceFx = fx, previewError = null) }
+        viewModelScope.launch {
+            repository.updateVoiceDefaults(
+                voiceProvider = current.selectedProvider,
+                voiceId = current.selectedVoiceId,
+                voiceSpeed = current.voiceSpeed,
+                voiceMood = current.voiceMood,
+                voiceFx = fx
             )
         }
     }
@@ -166,7 +204,21 @@ class VoiceSettingsViewModel(
     }
 
     fun setCustomSampleText(text: String) {
-        _uiState.update { it.copy(customSampleText = text.take(180)) }
+        _uiState.update { it.copy(customSampleText = safeTakeMaxChars(text, 180)) }
+    }
+
+    fun appendExpressiveCue(cue: String) {
+        _uiState.update { state ->
+            val base = state.customSampleText.trimEnd()
+            val next = if (base.isBlank()) cue else "$base $cue"
+            state.copy(customSampleText = safeTakeMaxChars(next, 180))
+        }
+    }
+
+    private fun safeTakeMaxChars(input: String, maxUnits: Int): String {
+        if (input.length <= maxUnits) return input
+        val cut = input.substring(0, maxUnits)
+        return if (cut.isNotEmpty() && cut.last().isHighSurrogate()) cut.dropLast(1) else cut
     }
 
     fun setGenderFilter(filter: String) {
@@ -190,6 +242,8 @@ class VoiceSettingsViewModel(
         providerOverride: String? = null,
         languageOverride: String? = null,
         speedOverride: Double? = null,
+        moodOverride: String? = null,
+        fxOverride: String? = null,
         sampleTextOverride: String? = null
     ) {
         val current = _uiState.value
@@ -204,6 +258,8 @@ class VoiceSettingsViewModel(
         val effectiveProvider = providerOverride ?: current.selectedProvider
         val effectiveLanguage = languageOverride ?: current.previewLanguage
         val effectiveSpeed = (speedOverride ?: current.voiceSpeed).coerceIn(0.75, 1.4)
+        val effectiveMood = moodOverride ?: current.voiceMood
+        val effectiveFx = fxOverride ?: current.voiceFx
         val effectiveSample = (sampleTextOverride ?: current.customSampleText).trim().takeIf { it.isNotBlank() }
 
         viewModelScope.launch {
@@ -220,6 +276,8 @@ class VoiceSettingsViewModel(
                 provider = effectiveProvider,
                 language = effectiveLanguage,
                 speed = effectiveSpeed,
+                voiceMood = effectiveMood,
+                voiceFx = effectiveFx,
                 sampleText = effectiveSample
             )
 
@@ -235,6 +293,8 @@ class VoiceSettingsViewModel(
                     provider = effectiveProvider,
                     language = effectiveLanguage,
                     speed = effectiveSpeed,
+                    voiceMood = effectiveMood,
+                    voiceFx = effectiveFx,
                     sampleText = effectiveSample
                 )
             ).onSuccess { resp ->
@@ -280,10 +340,12 @@ class VoiceSettingsViewModel(
         provider: String,
         language: String,
         speed: Double,
+        voiceMood: String,
+        voiceFx: String,
         sampleText: String?
     ): File {
         val dir = File(application.cacheDir, "voice_previews").apply { mkdirs() }
-        val keyHash = "${voiceId}_${provider}_${language}_${"%.2f".format(speed)}_${sampleText.orEmpty()}".hashCode()
+        val keyHash = "${voiceId}_${provider}_${language}_${"%.2f".format(speed)}_${voiceMood}_${voiceFx}_${sampleText.orEmpty()}".hashCode()
         val baseName = "vp_${voiceId.lowercase()}_${Integer.toHexString(keyHash)}"
         val wavFile = File(dir, "$baseName.wav")
         if (wavFile.exists()) return wavFile

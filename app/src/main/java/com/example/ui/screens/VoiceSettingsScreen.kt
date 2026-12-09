@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -51,7 +52,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.components.EXPRESSIVE_VOICE_CUES
 import com.example.ui.components.StudioBannerMessage
+import com.example.ui.components.VOICE_FX_OPTIONS
+import com.example.ui.components.VOICE_MOOD_OPTIONS
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.StudioAmber
@@ -65,6 +69,9 @@ fun VoiceSettingsScreen(
     onSelectVoice: (String) -> Unit,
     onSetProvider: (String) -> Unit,
     onSetSpeed: (Double) -> Unit,
+    onSetVoiceMood: (String) -> Unit = {},
+    onSetVoiceFx: (String) -> Unit = {},
+    onAppendExpressiveCue: (String) -> Unit = {},
     onSetPreviewLanguage: (String) -> Unit,
     onSetSampleText: (String) -> Unit,
     onSetGenderFilter: (String) -> Unit,
@@ -256,16 +263,59 @@ fun VoiceSettingsScreen(
                         }
                     }
 
+                    Text("Voice Emotion & Mood", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        VOICE_MOOD_OPTIONS.forEach { (moodId, label) ->
+                            FilterChip(
+                                selected = uiState.voiceMood == moodId,
+                                onClick = { onSetVoiceMood(moodId) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("voice_studio_mood_$moodId")
+                            )
+                        }
+                    }
+
+                    Text("Studio Voice FX (EQ, Echo & Reverb)", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        VOICE_FX_OPTIONS.forEach { (fxId, label) ->
+                            FilterChip(
+                                selected = uiState.voiceFx == fxId,
+                                onClick = { onSetVoiceFx(fxId) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("voice_studio_fx_$fxId")
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = uiState.customSampleText,
                         onValueChange = onSetSampleText,
-                        label = { Text("Custom Preview Sentence (optional)") },
-                        placeholder = { Text("Leave empty for automatic Hindi/English sample...") },
+                        label = { Text("Custom Preview Sentence (supports emojis & cues)") },
+                        placeholder = { Text("Try: [laughs] यह सुनकर आप चौंक जाएंगे 😱...") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("voice_preview_custom_text_input")
                     )
+
+                    Text("Tap to Insert Expressive Cue", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        EXPRESSIVE_VOICE_CUES.forEach { (cueToken, cueLabel) ->
+                            AssistChip(
+                                onClick = { onAppendExpressiveCue(cueToken) },
+                                label = { Text(cueLabel) }
+                            )
+                        }
+                    }
                 }
             }
         }

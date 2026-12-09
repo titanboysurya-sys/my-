@@ -35,7 +35,9 @@ import {
 import {
   formatDelimitedScriptDocument,
   parseDelimitedScriptSections,
+  prepareExpressiveTtsText,
   sanitizeSpokenNarration,
+  sanitizeSubtitleDisplayText,
 } from './narrationSanitizer.js';
 import {
   autoBgmMoodForNiche,
@@ -43,7 +45,13 @@ import {
   generateTransitionSfxAssets,
   normalizeBgmMood,
 } from './soundDesignService.js';
-import { probeAudioDurationSeconds, synthesizeNarration, type VoiceProviderName } from './voiceService.js';
+import {
+  normalizeVoiceFx,
+  normalizeVoiceMood,
+  probeAudioDurationSeconds,
+  synthesizeNarration,
+  type VoiceProviderName,
+} from './voiceService.js';
 import {
   alignNarrationWithGroqWhisper,
   alignScenesWithGeminiAudio,
@@ -122,11 +130,11 @@ export function reconcileClipsSubtitleCoverage(
   clips: TimelineSceneClip[],
   spokenNarration: string
 ): TimelineSceneClip[] {
-  const cleanSpoken = sanitizeSpokenNarration(spokenNarration);
+  const cleanSpoken = sanitizeSubtitleDisplayText(spokenNarration);
   const spokenWords = cleanSpoken.split(/\s+/).filter(Boolean);
   if (clips.length === 0 || spokenWords.length === 0) return clips;
 
-  const sceneTexts = clips.map((c) => sanitizeSpokenNarration(c.subtitleText || ''));
+  const sceneTexts = clips.map((c) => sanitizeSubtitleDisplayText(c.subtitleText || ''));
   const combinedWords = sceneTexts.join(' ').split(/\s+/).filter(Boolean);
   const allPopulated = sceneTexts.every((t) => t.length > 0);
   const ratio = combinedWords.length / spokenWords.length;
@@ -309,6 +317,8 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       outro_branding_enabled?: boolean;
       outro_branding_text?: string | null;
       subscribe_cta_enabled?: boolean;
+      voice_mood?: string;
+      voice_fx?: string;
     };
 
     const editingPace = normalizeEditingPace(
@@ -319,6 +329,8 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       !uploadCfgTop.bgm_mood || uploadCfgTop.bgm_mood === 'auto'
         ? autoBgmMoodForNiche(project.niche)
         : normalizeBgmMood(uploadCfgTop.bgm_mood);
+    const voiceMood = normalizeVoiceMood(uploadCfgTop.voice_mood);
+    const voiceFx = normalizeVoiceFx(uploadCfgTop.voice_fx);
     const sfxEnabled = uploadCfgTop.sfx_enabled !== false;
     const whisperSyncEnabled = uploadCfgTop.whisper_sync !== false;
     const hookStyle = uploadCfgTop.hook_style || 'viral_retention';
@@ -1058,13 +1070,24 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       sanitizeSpokenNarration(latestScript.narration_text || latestScript.script_text);
 
     const syncedTimelineClips = reconcileClipsSubtitleCoverage(timelineClips, cleanNarrationText);
-    // Lock TTS synthesis 1:1 verbatim to the exact scene beats so spoken voiceover, scene cuts, and subtitles match word-for-word
+    // Lock TTS synthesis 1:1 verbatim to the exact scene beats while preserving user emojis &
+    // safe inline vocal performance tags ([laughs], [sigh], [whispering], [short pause]).
     const sceneJoinedNarration = syncedTimelineClips
-      .map((c) => sanitizeSpokenNarration(c.subtitleText || ''))
+      .map((c) => prepareExpressiveTtsText(c.subtitleText || ''))
       .filter(Boolean)
       .join(' ')
       .trim();
-    const ttsSpokenText = sceneJoinedNarration || cleanNarrationText;
+    const expressiveSourceTts = isCustomScriptMode
+      ? prepareExpressiveTtsText(customScriptRaw)
+      : prepareExpressiveTtsText(latestScript.narration_text || latestScript.script_text || '');
+    const sourceTtsWords = sanitizeSubtitleDisplayText(expressiveSourceTts).split(/\s+/).filter(Boolean).length;
+    const sceneTtsWords = sanitizeSubtitleDisplayText(sceneJoinedNarration).split(/\s+/).filter(Boolean).length;
+    const ttsSpokenText =
+      expressiveSourceTts &&
+      sceneTtsWords > 0 &&
+      Math.abs(sourceTtsWords - sceneTtsWords) <= Math.max(4, Math.round(sceneTtsWords * 0.15))
+        ? expressiveSourceTts
+        : sceneJoinedNarration || prepareExpressiveTtsText(cleanNarrationText) || cleanNarrationText;
 
     // =========================================================================
     // STAGE 6: Voice Generation (Gemini TTS / ElevenLabs) — cached on retry
@@ -1087,7 +1110,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
     }
 
     if (!localNarrationPath) {
-      await updateJobStage(job.id, project.id, 'generating_voice', 62, 'Synthesizing clean voice-over (spoken text only)', completedStages);
+      await updateJobStage(job.id, project.id, 'generating_voice', 62, 'Synthesizing expressive studio voice-over', completedStages);
       const voiceResult = await synthesizeNarration({
         userId: job.user_id,
         projectId: project.id,
@@ -1096,6 +1119,8 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         preferredProvider: (project.voice_provider as VoiceProviderName) || 'gemini_tts',
         voiceId: project.voice_id || 'Charon',
         speed: Number(project.voice_speed || 1.0),
+        voiceMood,
+        voiceFx,
         workDir,
       });
 
@@ -1252,6 +1277,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       narrationVolume: musicCfg.narration_volume ?? 1.05,
       sfxVolume: musicCfg.sfx_volume ?? 1.0,
       duckingEnabled: musicCfg.ducking_enabled ?? true,
+      voiceFx,
       sfxEnabled,
       hookBoomPath: sfxAssets.hookBoomPath,
       whooshPath: sfxAssets.whooshPath,

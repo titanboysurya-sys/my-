@@ -351,6 +351,8 @@ private fun AutoTubeStudioRoot(
                                     onSelectVoice = voiceSettingsViewModel::selectVoice,
                                     onSetVoiceProvider = voiceSettingsViewModel::setVoiceProvider,
                                     onSetVoiceSpeed = voiceSettingsViewModel::setVoiceSpeed,
+                                    onSetVoiceMood = voiceSettingsViewModel::setVoiceMood,
+                                    onSetVoiceFx = voiceSettingsViewModel::setVoiceFx,
                                     onPreviewVoice = { vid, prov, lang, spd ->
                                         voiceSettingsViewModel.previewVoice(
                                             voiceId = vid,
@@ -445,6 +447,9 @@ private fun AutoTubeStudioRoot(
                                     onSelectVoice = voiceSettingsViewModel::selectVoice,
                                     onSetProvider = voiceSettingsViewModel::setVoiceProvider,
                                     onSetSpeed = voiceSettingsViewModel::setVoiceSpeed,
+                                    onSetVoiceMood = voiceSettingsViewModel::setVoiceMood,
+                                    onSetVoiceFx = voiceSettingsViewModel::setVoiceFx,
+                                    onAppendExpressiveCue = voiceSettingsViewModel::appendExpressiveCue,
                                     onSetPreviewLanguage = voiceSettingsViewModel::setPreviewLanguage,
                                     onSetSampleText = voiceSettingsViewModel::setCustomSampleText,
                                     onSetGenderFilter = voiceSettingsViewModel::setGenderFilter,
@@ -514,12 +519,14 @@ private fun AutoTubeStudioRoot(
                                     onRegenerateScript = viewModel::regenerateProjectScript,
                                     onSaveSettingsAndRerender = viewModel::saveProjectSettingsAndRerender,
                                     onPublishProject = viewModel::publishProjectToYouTube,
-                                    onPreviewVoice = { vid, prov, lang, spd ->
+                                    onPreviewVoice = { vid, prov, lang, spd, mood, fx ->
                                         voiceSettingsViewModel.previewVoice(
                                             voiceId = vid,
                                             providerOverride = prov,
                                             languageOverride = lang,
-                                            speedOverride = spd
+                                            speedOverride = spd,
+                                            moodOverride = mood,
+                                            fxOverride = fx
                                         )
                                     },
                                     onStopVoicePreview = voiceSettingsViewModel::stopPreview,

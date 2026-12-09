@@ -200,3 +200,76 @@ export function sanitizeSpokenNarration(rawText: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+const VOCAL_CUE_CANONICAL_MAP: Record<string, string> = {
+  laugh: '[laughs]',
+  laughs: '[laughs]',
+  laughing: '[laughs]',
+  chuckle: '[chuckle]',
+  chuckles: '[chuckle]',
+  sigh: '[sigh]',
+  sighs: '[sigh]',
+  sighing: '[sigh]',
+  gasp: '[gasp]',
+  gasps: '[gasp]',
+  whisper: '[whispering]',
+  whispers: '[whispering]',
+  whispering: '[whispering]',
+  pause: '[short pause]',
+  'short pause': '[short pause]',
+  beat: '[short pause]',
+  excited: '[excited]',
+  sad: '[sad]',
+  dramatic: '[dramatic]',
+  serious: '[serious]',
+};
+
+/**
+ * Prepares expressive voiceover text for Gemini TTS:
+ * - Strips all visual/camera/editing directives, timestamps, and speaker headers.
+ * - Preserves Unicode emojis (e.g. 😂, 😱, 😢, 🔥) so Gemini's native audio model blends
+ *   natural human emotion into the voice.
+ * - Preserves and normalizes safe vocal performance tags (e.g. [laughs], (sigh), (whisper),
+ *   [pause]) into Gemini-native inline vocal cues without letting visual cues leak through.
+ */
+export function prepareExpressiveTtsText(rawText: string): string {
+  if (!rawText) return '';
+
+  // Temporarily protect whitelisted vocal emotion cues (both [cue] and (cue)) using unique tokens
+  // that survive sanitizeSpokenNarration, then restore them in canonical Gemini TTS tag syntax.
+  const preservedTags: string[] = [];
+  const withProtectedCues = rawText.replace(
+    /[\[(]\s*(laughs?|laughing|chuckles?|sighs?|sighing|gasps?|whispers?|whispering|short\s+pause|pause|beat|excited|sad|dramatic|serious)\s*[\])]/gi,
+    (_full, inner: string) => {
+      const normalizedKey = inner.trim().toLowerCase().replace(/\s+/g, ' ');
+      const canonical = VOCAL_CUE_CANONICAL_MAP[normalizedKey];
+      if (!canonical) return ' ';
+      const idx = preservedTags.push(canonical) - 1;
+      return ` \uE000VOCALCUE${idx}\uE001 `;
+    }
+  );
+
+  const sanitized = sanitizeSpokenNarration(withProtectedCues);
+  return sanitized
+    .replace(/\uE000VOCALCUE(\d+)\uE001/g, (_m, idxStr: string) => preservedTags[Number(idxStr)] || '')
+    .replace(/\s+([,.;:!?।])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Produces crystal-clear text for burned-in ASS captions, SRT files, and Whisper word alignment:
+ * strips all visual directives, inline vocal tags ([laughs]/[whispering]), and raw Unicode emoji
+ * pictographs that can render as empty tofu boxes (□) in Linux/Android subtitle fonts.
+ */
+export function sanitizeSubtitleDisplayText(rawText: string): string {
+  const spoken = sanitizeSpokenNarration(rawText);
+  if (!spoken) return '';
+  return spoken
+    .replace(/[\uFE0E\uFE0F\u200D\u20E3]/g, '')
+    .replace(/\p{Extended_Pictographic}/gu, ' ')
+    .replace(/\s+([,.;:!?।])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+

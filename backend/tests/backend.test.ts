@@ -46,7 +46,12 @@ import {
   type MediaCandidate,
 } from '../src/services/mediaSearchService.js';
 import {
+  applyVoiceFxToAudioBuffer,
+  buildGeminiTtsStylePrompt,
+  buildVoiceFxAudioFilter,
   defaultPreviewSampleText,
+  normalizeVoiceFx,
+  normalizeVoiceMood,
   resolveStudioVoiceProfile,
   splitTextForTtsChunks,
   STUDIO_VOICE_CATALOG,
@@ -80,7 +85,9 @@ import {
   VOICEOVER_SCRIPT_START,
   formatDelimitedScriptDocument,
   parseDelimitedScriptSections,
+  prepareExpressiveTtsText,
   sanitizeSpokenNarration,
+  sanitizeSubtitleDisplayText,
 } from '../src/services/narrationSanitizer.js';
 import {
   autoBgmMoodForNiche,
@@ -2107,6 +2114,145 @@ test('Quartile, half-track, and drift guards reject front-bunched Whisper halluc
     minDur >= 4.0 && maxDur <= 8.5,
     `All 30 scenes must stay evenly paced across 180s, got min=${minDur.toFixed(2)}s, max=${maxDur.toFixed(2)}s`
   );
+});
+
+test('Expressive TTS cues, clean emoji-free subtitles, Voice Mood style prompts, and FFmpeg Studio Voice FX mastering', async () => {
+  const rawScript =
+    'Narrator: [Visual: Dark temple at dawn] (camera zoom in) Arre bhai 😂 (laugh) suno ye raaz! (pause) [whisper] Raat ko mandir ke peeche 😱 [SFX: thunder] ek chamatkar hua 🔥';
+
+  // 1. Expressive TTS text keeps emojis & normalizes whitelisted vocal cues while stripping visual/SFX cues
+  const expressive = prepareExpressiveTtsText(rawScript);
+  assert.ok(expressive.includes('😂'), `Expected emoji preserved for Gemini TTS: ${expressive}`);
+  assert.ok(expressive.includes('😱'), `Expected fear emoji preserved for Gemini TTS: ${expressive}`);
+  assert.ok(expressive.includes('🔥'), `Expected fire emoji preserved for Gemini TTS: ${expressive}`);
+  assert.ok(expressive.includes('[laughs]'), `Expected (laugh) normalized to [laughs]: ${expressive}`);
+  assert.ok(expressive.includes('[short pause]'), `Expected (pause) normalized to [short pause]: ${expressive}`);
+  assert.ok(expressive.includes('[whispering]'), `Expected [whisper] normalized to [whispering]: ${expressive}`);
+  assert.ok(!/Visual:|camera zoom|SFX:|Narrator:/i.test(expressive), `Visual/SFX/speaker tags must be stripped: ${expressive}`);
+
+  // 2. Subtitle display text strips BOTH emojis and vocal tags cleanly (zero tofu boxes on screen)
+  const cleanSub = sanitizeSubtitleDisplayText(rawScript);
+  assert.ok(!/[😂😱🔥]/.test(cleanSub), `Subtitles must not contain emojis: ${cleanSub}`);
+  assert.ok(!/\[laughs\]|\[whispering\]|\[short pause\]|\(laugh\)|\[whisper\]/i.test(cleanSub), `Subtitles must not contain vocal cue tags: ${cleanSub}`);
+  assert.ok(cleanSub.includes('Arre bhai') && cleanSub.includes('chamatkar hua'), `Spoken words must remain intact: ${cleanSub}`);
+
+  // 3. ASS subtitle generation produces clean captions without emojis or vocal tags
+  const ass = buildSynchronizedAss(
+    [
+      {
+        sceneNumber: 1,
+        localMediaPath: '/tmp/scene1.mp4',
+        mediaType: 'video',
+        durationSec: 6,
+        subtitleText: rawScript,
+        transition: 'fade',
+      },
+    ],
+    1080,
+    1920,
+    {
+      enabled: true,
+      burnIn: true,
+      preset: 'mrbeast',
+      fontSize: 44,
+      primaryColor: '#FFFFFF',
+      highlightColor: '#FFE600',
+      outlineColor: '#000000',
+      position: 'bottom_safe',
+    }
+  );
+  assert.ok(!/[😂😱🔥]/.test(ass), 'ASS subtitles must be free of emojis');
+  assert.ok(!/\[laughs\]|\[whispering\]|\[short pause\]/i.test(ass), 'ASS subtitles must be free of vocal tags');
+  assert.ok(/chamatkar/i.test(ass), 'ASS subtitles must keep spoken words');
+
+  // 4. Voice Mood style prompting + normalizers
+  assert.equal(normalizeVoiceMood('SPIRITUAL'), 'spiritual');
+  assert.equal(normalizeVoiceMood('unknown_value'), 'auto');
+  assert.equal(normalizeVoiceFx('spiritual_echo'), 'spiritual_echo');
+  assert.equal(normalizeVoiceFx('invalid_fx'), 'studio_clean');
+
+  const autoPrompt = buildGeminiTtsStylePrompt('auto', 'Hello world 🔥');
+  assert.equal(autoPrompt, 'Hello world 🔥', 'auto mood should pass text directly without prefix');
+  const spiritualPrompt = buildGeminiTtsStylePrompt('spiritual', 'Om shanti');
+  assert.ok(spiritualPrompt.startsWith('Say ') && spiritualPrompt.endsWith(': Om shanti'));
+  const suspensePrompt = buildGeminiTtsStylePrompt('suspense', 'Koi peeche khada hai');
+  assert.ok(suspensePrompt.startsWith('Say ') && suspensePrompt.includes('suspenseful'));
+
+  // 5. Allowlisted FFmpeg Voice FX chains & real FFmpeg processing on a PCM WAV buffer
+  assert.equal(buildVoiceFxAudioFilter('raw'), '');
+  assert.ok(buildVoiceFxAudioFilter('spiritual_echo')?.includes('aecho='));
+  assert.ok(buildVoiceFxAudioFilter('horror_eerie')?.includes('aecho='));
+  assert.ok(buildVoiceFxAudioFilter('warm_podcast')?.includes('acompressor='));
+
+  const sampleRate = 24000;
+  const pcm = Buffer.alloc(sampleRate * 2); // 1 second of 16-bit mono sine wave
+  for (let i = 0; i < sampleRate; i++) {
+    const val = Math.round(Math.sin((2 * Math.PI * 220 * i) / sampleRate) * 12000);
+    pcm.writeInt16LE(val, i * 2);
+  }
+  const dryWav = wrapPcm16AsWav(pcm, sampleRate, 1, 16);
+
+  const rawOut = await applyVoiceFxToAudioBuffer(dryWav, 'wav', 'raw');
+  assert.equal(rawOut.length, dryWav.length, 'raw FX must return original dry buffer untouched');
+
+  for (const fx of ['spiritual_echo', 'warm_podcast', 'horror_eerie'] as const) {
+    const processed = await applyVoiceFxToAudioBuffer(dryWav, 'wav', fx);
+    assert.equal(processed.subarray(0, 4).toString('ascii'), 'RIFF', `${fx} must output valid RIFF WAV`);
+    assert.ok(processed.length > 1000, `${fx} must output non-empty mastered audio`);
+  }
+
+  // 6. End-to-end FFmpeg video render with spiritual_echo (aecho multi-tap | syntax) + ducked BGM in -filter_complex
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yashora-voicefx-'));
+  try {
+    const narPath = path.join(tmpDir, 'nar.wav');
+    const bgmPath = path.join(tmpDir, 'bgm.wav');
+    const imgPath = path.join(tmpDir, 'scene.png');
+    await fs.writeFile(narPath, dryWav);
+    await fs.writeFile(bgmPath, dryWav);
+    await execFileAsync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'color=c=0x16213e:s=360x640:d=0.1', '-frames:v', '1', imgPath,
+    ]);
+    const rendered = await renderVideoWithFfmpeg({
+      workDir: tmpDir,
+      clips: [
+        {
+          sceneNumber: 1,
+          localMediaPath: imgPath,
+          mediaType: 'image',
+          durationSec: 1.0,
+          subtitleText: rawScript,
+          transition: 'fade',
+        },
+      ],
+      narrationAudioPath: narPath,
+      totalNarrationDurationSec: 1.0,
+      format: '9:16',
+      qualityPreset: '720p',
+      subtitleStyle: {
+        enabled: true,
+        burnIn: true,
+        preset: 'mrbeast',
+        fontSize: 40,
+        primaryColor: '#FFFFFF',
+        highlightColor: '#FFE600',
+        outlineColor: '#000000',
+        position: 'bottom_safe',
+      },
+      backgroundMusicPath: bgmPath,
+      musicVolume: 0.15,
+      narrationVolume: 1.05,
+      duckingEnabled: true,
+      voiceFx: 'spiritual_echo',
+      sfxEnabled: false,
+    });
+    const outStats = await fs.stat(rendered.finalVideoPath);
+    assert.ok(outStats.size > 5000, `Rendered MP4 with spiritual_echo FX must be non-empty, got ${outStats.size}`);
+    const srtContent = await fs.readFile(rendered.srtPath, 'utf8');
+    assert.ok(!/[😂😱🔥]/.test(srtContent), 'Rendered SRT must contain zero emojis');
+    assert.ok(!/\[laughs\]|\[whispering\]/i.test(srtContent), 'Rendered SRT must contain zero vocal tags');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
 });
 
 

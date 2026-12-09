@@ -33,6 +33,8 @@ data class StudioAppSettings(
     val preferredVoiceProvider: String = "gemini_tts",
     val preferredVoiceId: String = "Charon",
     val preferredVoiceSpeed: Double = 1.0,
+    val preferredVoiceMood: String = "auto",
+    val preferredVoiceFx: String = "studio_clean",
     val preferredMediaProviders: String = "pexels,pixabay",
     val lastNotifiedEventId: String = ""
 ) {
@@ -106,6 +108,8 @@ class StudioPreferencesStore(private val context: Context) {
             preferredVoiceProvider = prefs[KEY_VOICE_PROVIDER] ?: "gemini_tts",
             preferredVoiceId = prefs[KEY_VOICE_ID]?.ifBlank { "Charon" } ?: "Charon",
             preferredVoiceSpeed = prefs[KEY_VOICE_SPEED] ?: 1.0,
+            preferredVoiceMood = prefs[KEY_VOICE_MOOD]?.ifBlank { "auto" } ?: "auto",
+            preferredVoiceFx = prefs[KEY_VOICE_FX]?.ifBlank { "studio_clean" } ?: "studio_clean",
             preferredMediaProviders = prefs[KEY_MEDIA_PROVIDERS] ?: "pexels,pixabay",
             lastNotifiedEventId = prefs[KEY_LAST_NOTIFIED_ID] ?: ""
         )
@@ -164,12 +168,16 @@ class StudioPreferencesStore(private val context: Context) {
     suspend fun updateVoiceDefaults(
         voiceProvider: String,
         voiceId: String,
-        voiceSpeed: Double
+        voiceSpeed: Double,
+        voiceMood: String? = null,
+        voiceFx: String? = null
     ) {
         context.studioDataStore.edit { prefs ->
             prefs[KEY_VOICE_PROVIDER] = voiceProvider
             prefs[KEY_VOICE_ID] = voiceId
             prefs[KEY_VOICE_SPEED] = voiceSpeed.coerceIn(0.75, 1.4)
+            voiceMood?.let { prefs[KEY_VOICE_MOOD] = it }
+            voiceFx?.let { prefs[KEY_VOICE_FX] = it }
         }
     }
 
@@ -195,6 +203,8 @@ class StudioPreferencesStore(private val context: Context) {
         private val KEY_VOICE_PROVIDER = stringPreferencesKey("pref_voice_provider")
         private val KEY_VOICE_ID = stringPreferencesKey("pref_voice_id")
         private val KEY_VOICE_SPEED = doublePreferencesKey("pref_voice_speed")
+        private val KEY_VOICE_MOOD = stringPreferencesKey("pref_voice_mood")
+        private val KEY_VOICE_FX = stringPreferencesKey("pref_voice_fx")
         private val KEY_MEDIA_PROVIDERS = stringPreferencesKey("pref_media_providers")
         private val KEY_LAST_NOTIFIED_ID = stringPreferencesKey("last_notified_event_id")
     }

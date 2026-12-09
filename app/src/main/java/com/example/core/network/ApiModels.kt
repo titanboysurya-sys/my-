@@ -186,6 +186,8 @@ data class VoicePreviewRequest(
     val provider: String = "gemini_tts",
     val language: String = "en",
     val speed: Double = 1.0,
+    val voiceMood: String = "auto",
+    val voiceFx: String = "studio_clean",
     val sampleText: String? = null
 )
 
@@ -251,6 +253,8 @@ data class CreateProjectRequest(
     val voiceProvider: String = "gemini_tts",
     val voiceId: String = "Charon",
     val voiceSpeed: Double = 1.0,
+    val voiceMood: String = "auto",
+    val voiceFx: String = "studio_clean",
     val subtitlePreset: String = "mrbeast",
     val subtitlePosition: String = "bottom_safe",
     val subtitlesEnabled: Boolean = true,
@@ -299,6 +303,8 @@ data class BulkCreateProjectsRequest(
     val voiceProvider: String = "gemini_tts",
     val voiceId: String = "Charon",
     val voiceSpeed: Double = 1.0,
+    val voiceMood: String = "auto",
+    val voiceFx: String = "studio_clean",
     val subtitlePreset: String = "mrbeast",
     val subtitlePosition: String = "bottom_safe",
     val subtitlesEnabled: Boolean = true,
@@ -444,6 +450,8 @@ data class UpdateProjectSettingsRequest(
     val voiceProvider: String? = null,
     val voiceId: String? = null,
     val voiceSpeed: Double? = null,
+    val voiceMood: String? = null,
+    val voiceFx: String? = null,
     val subtitlePreset: String? = null,
     val subtitlePosition: String? = null,
     val subtitlesEnabled: Boolean? = null,

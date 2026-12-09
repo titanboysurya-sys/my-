@@ -22,7 +22,12 @@ import {
   normalizeEditingPace,
   normalizeSubtitlePreset,
 } from '../services/ffmpegRenderer.js';
-import { parseDelimitedScriptSections, sanitizeSpokenNarration } from '../services/narrationSanitizer.js';
+import {
+  parseDelimitedScriptSections,
+  prepareExpressiveTtsText,
+  sanitizeSpokenNarration,
+  sanitizeSubtitleDisplayText,
+} from '../services/narrationSanitizer.js';
 import {
   assertSafeExternalUrl,
   assertSafeExternalUrlAsync,
@@ -503,6 +508,12 @@ apiRouter.post('/voices/preview', sensitiveRateLimiter, async (req: Authenticate
         provider: z.enum(['gemini_tts', 'elevenlabs']).default('gemini_tts'),
         language: z.string().min(2).max(16).default('en'),
         speed: z.number().min(0.75).max(1.4).default(1.0),
+        voiceMood: z
+          .enum(['auto', 'energetic', 'emotional', 'suspense', 'spiritual', 'cinematic', 'casual'])
+          .default('auto'),
+        voiceFx: z
+          .enum(['studio_clean', 'warm_podcast', 'spiritual_echo', 'cinematic_deep', 'horror_eerie', 'raw'])
+          .default('studio_clean'),
         sampleText: z.string().max(180).optional(),
       })
       .parse(req.body || {});
@@ -513,6 +524,8 @@ apiRouter.post('/voices/preview', sensitiveRateLimiter, async (req: Authenticate
       voiceId: body.voiceId,
       language: body.language,
       speed: body.speed,
+      voiceMood: body.voiceMood,
+      voiceFx: body.voiceFx,
       sampleText: body.sampleText,
     });
 
@@ -566,6 +579,12 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
       voiceProvider: z.enum(['gemini_tts', 'elevenlabs']).default('gemini_tts'),
       voiceId: z.string().min(1).max(64).default('Charon'),
       voiceSpeed: z.number().min(0.7).max(1.4).default(1.0),
+      voiceMood: z
+        .enum(['auto', 'energetic', 'emotional', 'suspense', 'spiritual', 'cinematic', 'casual'])
+        .default('auto'),
+      voiceFx: z
+        .enum(['studio_clean', 'warm_podcast', 'spiritual_echo', 'cinematic_deep', 'horror_eerie', 'raw'])
+        .default('studio_clean'),
       subtitlePreset: z
         .enum(['mrbeast', 'hormozi', 'neon_glow', 'cinematic_gold', 'classic'])
         .default('mrbeast'),
@@ -707,6 +726,8 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
           outro_branding_enabled: body.outroBrandingEnabled,
           outro_branding_text: body.outroBrandingText?.trim() || 'Made by Yashora Reel Generator',
           subscribe_cta_enabled: body.subscribeCtaEnabled,
+          voice_mood: body.voiceMood,
+          voice_fx: body.voiceFx,
         },
         status: 'queued',
       })
@@ -883,6 +904,12 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
         voiceProvider: z.enum(['gemini_tts', 'elevenlabs']).default('gemini_tts'),
         voiceId: z.string().min(1).max(64).default('Charon'),
         voiceSpeed: z.number().min(0.7).max(1.4).default(1.0),
+        voiceMood: z
+          .enum(['auto', 'energetic', 'emotional', 'suspense', 'spiritual', 'cinematic', 'casual'])
+          .default('auto'),
+        voiceFx: z
+          .enum(['studio_clean', 'warm_podcast', 'spiritual_echo', 'cinematic_deep', 'horror_eerie', 'raw'])
+          .default('studio_clean'),
         subtitlePreset: z
           .enum(['mrbeast', 'hormozi', 'neon_glow', 'cinematic_gold', 'classic'])
           .default('mrbeast'),
@@ -1001,6 +1028,8 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
             outro_branding_enabled: body.outroBrandingEnabled,
             outro_branding_text: body.outroBrandingText?.trim() || 'Made by Yashora Reel Generator',
             subscribe_cta_enabled: body.subscribeCtaEnabled,
+            voice_mood: body.voiceMood,
+            voice_fx: body.voiceFx,
           },
           status: 'queued',
         })
@@ -1065,9 +1094,12 @@ apiRouter.put('/projects/:id/script', async (req: AuthenticatedRequest, res: Res
       .maybeSingle();
 
     const parsedEdit = parseDelimitedScriptSections(body.narrationText);
-    const cleanSpoken =
-      parsedEdit.voiceoverScript || sanitizeSpokenNarration(body.narrationText) || body.narrationText.trim();
-    const words = cleanSpoken.split(/\s+/).filter(Boolean).length;
+    const expressiveSpoken =
+      prepareExpressiveTtsText(body.narrationText) ||
+      parsedEdit.voiceoverScript ||
+      sanitizeSpokenNarration(body.narrationText) ||
+      body.narrationText.trim();
+    const words = sanitizeSubtitleDisplayText(expressiveSpoken).split(/\s+/).filter(Boolean).length;
     const { data: script, error } = await supabase
       .from('scripts')
       .insert({
@@ -1075,7 +1107,7 @@ apiRouter.put('/projects/:id/script', async (req: AuthenticatedRequest, res: Res
         project_id: projectId,
         version: (latest?.version || 0) + 1,
         title_idea: body.titleIdea || '',
-        narration_text: cleanSpoken,
+        narration_text: expressiveSpoken,
         script_text: body.narrationText.trim(),
         word_count: words,
         approved: body.approveAndContinue,
@@ -1242,6 +1274,12 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
         musicVolume: z.number().min(0.0).max(0.6).optional(),
         sfxVolume: z.number().min(0.0).max(2.0).optional(),
         duckingEnabled: z.boolean().optional(),
+        voiceMood: z
+          .enum(['auto', 'energetic', 'emotional', 'suspense', 'spiritual', 'cinematic', 'casual'])
+          .optional(),
+        voiceFx: z
+          .enum(['studio_clean', 'warm_podcast', 'spiritual_echo', 'cinematic_deep', 'horror_eerie', 'raw'])
+          .optional(),
         sceneOverrides: z
           .array(
             z.object({
@@ -1329,7 +1367,9 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
       body.watermarkSize !== undefined ||
       body.outroBrandingEnabled !== undefined ||
       body.outroBrandingText !== undefined ||
-      body.subscribeCtaEnabled !== undefined
+      body.subscribeCtaEnabled !== undefined ||
+      body.voiceMood !== undefined ||
+      body.voiceFx !== undefined
     ) {
       const safeUrls =
         body.customMediaUrls !== undefined
@@ -1372,6 +1412,8 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
             : existingUpload.outro_branding_text ?? 'Made by Yashora Reel Generator',
         subscribe_cta_enabled:
           body.subscribeCtaEnabled ?? existingUpload.subscribe_cta_enabled ?? false,
+        voice_mood: body.voiceMood ?? existingUpload.voice_mood ?? 'auto',
+        voice_fx: body.voiceFx ?? existingUpload.voice_fx ?? 'studio_clean',
       };
     }
 

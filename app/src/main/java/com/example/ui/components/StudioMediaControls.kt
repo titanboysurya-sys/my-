@@ -200,6 +200,37 @@ val STUDIO_SUBTITLE_PRESETS = listOf(
     )
 )
 
+val VOICE_MOOD_OPTIONS: List<Pair<String, String>> = listOf(
+    "auto" to "Auto Smart",
+    "energetic" to "Viral Energy",
+    "emotional" to "Emotional Story",
+    "suspense" to "Suspense / Horror",
+    "spiritual" to "Spiritual Calm",
+    "cinematic" to "Cinematic Epic",
+    "casual" to "Casual Podcast"
+)
+
+val VOICE_FX_OPTIONS: List<Pair<String, String>> = listOf(
+    "studio_clean" to "Studio Crisp",
+    "warm_podcast" to "Warm Podcast",
+    "spiritual_echo" to "Spiritual Echo",
+    "cinematic_deep" to "Cinematic Deep",
+    "horror_eerie" to "Horror Eerie",
+    "raw" to "Raw Natural"
+)
+
+val EXPRESSIVE_VOICE_CUES: List<Pair<String, String>> = listOf(
+    "[laughs]" to "[laughs]",
+    "[sigh]" to "[sigh]",
+    "[whispering]" to "[whispering]",
+    "[gasp]" to "[gasp]",
+    "[short pause]" to "[pause]",
+    "😂" to "😂",
+    "😱" to "😱",
+    "🔥" to "🔥",
+    "😢" to "😢"
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceSelectorSection(
@@ -209,6 +240,10 @@ fun VoiceSelectorSection(
     onProviderChange: (String) -> Unit,
     onVoiceChange: (String) -> Unit,
     onSpeedChange: (Double) -> Unit,
+    voiceMood: String = "auto",
+    voiceFx: String = "studio_clean",
+    onVoiceMoodChange: ((String) -> Unit)? = null,
+    onVoiceFxChange: ((String) -> Unit)? = null,
     voices: List<StudioVoiceOption> = STUDIO_VOICE_OPTIONS,
     previewingVoiceId: String? = null,
     playingVoiceId: String? = null,
@@ -456,6 +491,45 @@ fun VoiceSelectorSection(
                     label = { Text(label) }
                 )
             }
+        }
+
+        if (onVoiceMoodChange != null) {
+            Text("Voice Emotion & Mood", style = MaterialTheme.typography.labelLarge)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                VOICE_MOOD_OPTIONS.forEach { (moodId, label) ->
+                    FilterChip(
+                        selected = voiceMood == moodId,
+                        onClick = { onVoiceMoodChange(moodId) },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("voice_mood_$moodId")
+                    )
+                }
+            }
+        }
+
+        if (onVoiceFxChange != null) {
+            Text("Studio Voice FX (Mastering & Reverb)", style = MaterialTheme.typography.labelLarge)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                VOICE_FX_OPTIONS.forEach { (fxId, label) ->
+                    FilterChip(
+                        selected = voiceFx == fxId,
+                        onClick = { onVoiceFxChange(fxId) },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("voice_fx_$fxId")
+                    )
+                }
+            }
+            Text(
+                text = "Pro Tip: Add emojis (😂😱🔥) or [laughs], [sigh], [whispering], [pause] in your script for human vocal reactions — subtitles stay 100% clean automatically.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

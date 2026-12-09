@@ -169,7 +169,9 @@ class StudioRepository(
         prefsStore.updateProviderRouting(script, research, voice, media)
         val savedVoiceId = (prefs["voice_id"] as? String)?.takeIf { it.isNotBlank() } ?: current.preferredVoiceId
         val savedVoiceSpeed = (prefs["voice_speed"] as? Number)?.toDouble() ?: current.preferredVoiceSpeed
-        prefsStore.updateVoiceDefaults(voice, savedVoiceId, savedVoiceSpeed)
+        val savedVoiceMood = (prefs["voice_mood"] as? String)?.takeIf { it.isNotBlank() } ?: current.preferredVoiceMood
+        val savedVoiceFx = (prefs["voice_fx"] as? String)?.takeIf { it.isNotBlank() } ?: current.preferredVoiceFx
+        prefsStore.updateVoiceDefaults(voice, savedVoiceId, savedVoiceSpeed, savedVoiceMood, savedVoiceFx)
         val savedWatermarkEnabled = prefs["watermark_enabled"] as? Boolean
         if (savedWatermarkEnabled != null) {
             prefsStore.updateAppPreferences(watermarkEnabled = savedWatermarkEnabled)
@@ -187,16 +189,20 @@ class StudioRepository(
     suspend fun updateVoiceDefaults(
         voiceProvider: String,
         voiceId: String,
-        voiceSpeed: Double
+        voiceSpeed: Double,
+        voiceMood: String = "auto",
+        voiceFx: String = "studio_clean"
     ): Result<Unit> {
-        prefsStore.updateVoiceDefaults(voiceProvider, voiceId, voiceSpeed)
+        prefsStore.updateVoiceDefaults(voiceProvider, voiceId, voiceSpeed, voiceMood, voiceFx)
         return safeApiCall {
             client.backendApi().updateProfilePreferences(
                 ProfilePreferencesRequest(
                     preferences = mapOf(
                         "voice_provider" to voiceProvider,
                         "voice_id" to voiceId,
-                        "voice_speed" to voiceSpeed
+                        "voice_speed" to voiceSpeed,
+                        "voice_mood" to voiceMood,
+                        "voice_fx" to voiceFx
                     )
                 )
             )

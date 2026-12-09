@@ -6,7 +6,12 @@ import { config, sanitizeErrorMessage } from '../config/env.js';
 import { uploadToStorageWithAutoBucket } from '../db/supabase.js';
 import { resolveConfinedPath } from '../security/urlGuard.js';
 import { resolveUserProviderKey } from './credentialService.js';
-import { parseDelimitedScriptSections, sanitizeSpokenNarration } from './narrationSanitizer.js';
+import {
+  parseDelimitedScriptSections,
+  prepareExpressiveTtsText,
+  sanitizeSpokenNarration,
+  sanitizeSubtitleDisplayText,
+} from './narrationSanitizer.js';
 import {
   isModelRetiredOrUnsupportedError,
   markGeminiTtsModelRetired,
@@ -16,6 +21,161 @@ import {
 const execFileAsync = promisify(execFile);
 
 export type VoiceProviderName = 'gemini_tts' | 'elevenlabs';
+
+export type VoiceMoodPreset =
+  | 'auto'
+  | 'energetic'
+  | 'emotional'
+  | 'suspense'
+  | 'spiritual'
+  | 'cinematic'
+  | 'casual';
+
+export type VoiceFxPreset =
+  | 'studio_clean'
+  | 'warm_podcast'
+  | 'spiritual_echo'
+  | 'cinematic_deep'
+  | 'horror_eerie'
+  | 'raw';
+
+export function normalizeVoiceMood(raw?: string | null): VoiceMoodPreset {
+  switch ((raw || 'auto').trim().toLowerCase()) {
+    case 'energetic':
+    case 'viral':
+    case 'excited':
+      return 'energetic';
+    case 'emotional':
+    case 'story':
+    case 'warm':
+      return 'emotional';
+    case 'suspense':
+    case 'horror':
+    case 'mystery':
+    case 'thriller':
+      return 'suspense';
+    case 'spiritual':
+    case 'devotional':
+    case 'calm':
+      return 'spiritual';
+    case 'cinematic':
+    case 'epic':
+    case 'documentary':
+      return 'cinematic';
+    case 'casual':
+    case 'friendly':
+    case 'podcast':
+      return 'casual';
+    case 'auto':
+    default:
+      return 'auto';
+  }
+}
+
+export function normalizeVoiceFx(raw?: string | null): VoiceFxPreset {
+  switch ((raw || 'studio_clean').trim().toLowerCase()) {
+    case 'warm_podcast':
+    case 'podcast':
+      return 'warm_podcast';
+    case 'spiritual_echo':
+    case 'echo':
+    case 'reverb':
+    case 'spiritual':
+      return 'spiritual_echo';
+    case 'cinematic_deep':
+    case 'cinematic':
+    case 'deep':
+      return 'cinematic_deep';
+    case 'horror_eerie':
+    case 'horror':
+    case 'eerie':
+      return 'horror_eerie';
+    case 'raw':
+    case 'none':
+    case 'off':
+      return 'raw';
+    case 'studio_clean':
+    case 'clean':
+    default:
+      return 'studio_clean';
+  }
+}
+
+/**
+ * Builds the official concise Gemini TTS vocal direction wrapper when an explicit
+ * mood preset is chosen. In 'auto' mode, sends pure expressive text (preserving emojis
+ * and inline [laughs]/[sigh]/[whispering] cues) so the model follows the script naturally.
+ */
+export function buildGeminiTtsStylePrompt(mood: VoiceMoodPreset, spokenText: string): string {
+  const text = spokenText.trim();
+  if (!text) return '';
+  switch (mood) {
+    case 'energetic':
+      return `Say with high energy, excitement, and punchy viral storytelling pacing: ${text}`;
+    case 'emotional':
+      return `Say warmly, deeply emotionally, and empathetically like a heartfelt storyteller: ${text}`;
+    case 'suspense':
+      return `Say in a low, gripping, suspenseful, dramatic whisper-to-intense thriller tone: ${text}`;
+    case 'spiritual':
+      return `Say in a serene, deeply calm, reverent, soulful spiritual voice with gentle pauses: ${text}`;
+    case 'cinematic':
+      return `Say in a deep, resonant, authoritative cinematic documentary voice: ${text}`;
+    case 'casual':
+      return `Say in a natural, relaxed, friendly conversational podcast tone: ${text}`;
+    case 'auto':
+    default:
+      return text;
+  }
+}
+
+/**
+ * Returns a safe, strictly allowlisted FFmpeg audio mastering filter chain for each
+ * Studio Voice FX preset (applied on dry narration in live previews and final FFmpeg mix).
+ */
+export function buildVoiceFxAudioFilter(fx: VoiceFxPreset): string {
+  switch (fx) {
+    case 'warm_podcast':
+      return 'highpass=f=75,equalizer=f=135:t=q:w=1.1:g=3.5,equalizer=f=3200:t=q:w=1.4:g=2.2,acompressor=threshold=-18dB:ratio=2.8:attack=12:release=140';
+    case 'spiritual_echo':
+      return 'highpass=f=80,equalizer=f=180:t=q:w=1.2:g=2.0,equalizer=f=2800:t=q:w=1.4:g=1.4,aecho=0.82:0.86:55|115:0.26|0.14';
+    case 'cinematic_deep':
+      return 'highpass=f=65,equalizer=f=110:t=q:w=1.0:g=4.5,equalizer=f=3600:t=q:w=1.3:g=1.8,aecho=0.84:0.88:40:0.18,acompressor=threshold=-16dB:ratio=3.0:attack=10:release=120';
+    case 'horror_eerie':
+      return 'highpass=f=90,lowpass=f=7600,equalizer=f=140:t=q:w=1.1:g=3.0,aecho=0.8:0.84:75|155:0.30|0.18';
+    case 'raw':
+      return '';
+    case 'studio_clean':
+    default:
+      return 'highpass=f=75,equalizer=f=160:t=q:w=1.2:g=1.4,equalizer=f=3400:t=q:w=1.5:g=1.6';
+  }
+}
+
+export async function applyVoiceFxToAudioBuffer(
+  buffer: Buffer,
+  ext: string,
+  fx: VoiceFxPreset
+): Promise<Buffer> {
+  const filter = buildVoiceFxAudioFilter(fx);
+  if (!filter) return buffer;
+  const tmpPrefix = `${os.tmpdir()}/tts_fx_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const inPath = `${tmpPrefix}_in.${ext}`;
+  const outPath = `${tmpPrefix}_out.${ext}`;
+  try {
+    await fs.writeFile(inPath, buffer);
+    const fullFilter = `${filter},dynaudnorm=f=150:g=15`;
+    await execFileAsync(
+      config.ffmpegPath,
+      ['-y', '-threads', '1', '-i', inPath, '-af', fullFilter, outPath],
+      { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 }
+    );
+    return await fs.readFile(outPath);
+  } catch {
+    return buffer;
+  } finally {
+    await fs.rm(inPath, { force: true }).catch(() => undefined);
+    await fs.rm(outPath, { force: true }).catch(() => undefined);
+  }
+}
 
 export interface StudioVoiceProfile {
   id: string;
@@ -384,6 +544,8 @@ export interface VoicePreviewRequest {
   voiceId: string;
   language: string;
   speed: number;
+  voiceMood?: VoiceMoodPreset;
+  voiceFx?: VoiceFxPreset;
   sampleText?: string;
 }
 
@@ -406,7 +568,7 @@ const PREVIEW_CACHE_MAX = 60;
 
 /**
  * Generates a short live voice preview audio clip (in-memory, zero storage clutter)
- * so users can audition all 30 studio voices before generating their video.
+ * so users can audition all 30 studio voices with live Mood & Studio FX before rendering.
  */
 export async function synthesizeVoicePreview(
   req: VoicePreviewRequest
@@ -414,10 +576,12 @@ export async function synthesizeVoicePreview(
   const profile = resolveStudioVoiceProfile(req.voiceId);
   const speed = Math.max(0.75, Math.min(1.4, Number(req.speed || 1.0)));
   const language = (req.language || 'en').trim().toLowerCase();
-  const sampleText = (req.sampleText || '').trim().slice(0, 180) ||
+  const voiceMood = normalizeVoiceMood(req.voiceMood);
+  const voiceFx = normalizeVoiceFx(req.voiceFx);
+  const sampleText = Array.from((req.sampleText || '').trim()).slice(0, 180).join('') ||
     defaultPreviewSampleText(language, profile.displayName);
 
-  const cacheKey = `${req.userId}:${req.preferredProvider}:${profile.id}:${language}:${speed.toFixed(2)}:${sampleText}`;
+  const cacheKey = `${req.userId}:${req.preferredProvider}:${profile.id}:${language}:${speed.toFixed(2)}:${voiceMood}:${voiceFx}:${sampleText}`;
   const now = Date.now();
   const cached = previewCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
@@ -437,6 +601,8 @@ export async function synthesizeVoicePreview(
     preferredProvider: req.preferredProvider,
     voiceId: profile.id,
     speed,
+    voiceMood,
+    voiceFx,
     workDir: '',
   };
 
@@ -448,11 +614,13 @@ export async function synthesizeVoicePreview(
           ? await generateWithElevenLabs(synthReq)
           : await generateWithGeminiTts(synthReq);
 
+      const masteredBuffer = await applyVoiceFxToAudioBuffer(audio.buffer, audio.ext, voiceFx);
+
       const result: VoicePreviewResult = {
         voiceId: profile.id,
         providerUsed: provider,
         mimeType: audio.mimeType,
-        audioBase64: audio.buffer.toString('base64'),
+        audioBase64: masteredBuffer.toString('base64'),
         sampleText,
       };
 
@@ -480,6 +648,8 @@ export interface VoiceSynthesisRequest {
   preferredProvider: VoiceProviderName;
   voiceId: string;
   speed: number;
+  voiceMood?: VoiceMoodPreset;
+  voiceFx?: VoiceFxPreset;
   workDir: string;
 }
 
@@ -497,12 +667,18 @@ export interface VoiceSynthesisResult {
 export async function synthesizeNarration(
   req: VoiceSynthesisRequest
 ): Promise<VoiceSynthesisResult> {
+  const expressiveText = prepareExpressiveTtsText(req.text);
   const parsed = parseDelimitedScriptSections(req.text);
-  const cleanText = parsed.voiceoverScript || sanitizeSpokenNarration(req.text);
+  const cleanText = expressiveText || parsed.voiceoverScript || sanitizeSpokenNarration(req.text);
   if (!cleanText) {
     throw new Error('Spoken narration script is empty after removing non-spoken visual instructions.');
   }
-  const cleanReq: VoiceSynthesisRequest = { ...req, text: cleanText };
+  const cleanReq: VoiceSynthesisRequest = {
+    ...req,
+    text: cleanText,
+    voiceMood: normalizeVoiceMood(req.voiceMood),
+    voiceFx: normalizeVoiceFx(req.voiceFx),
+  };
 
   const providerOrder: VoiceProviderName[] =
     req.preferredProvider === 'elevenlabs'
@@ -656,8 +832,25 @@ async function generateWithElevenLabs(
     ? req.voiceId
     : profile.elevenLabsVoiceId;
 
+  const mood = normalizeVoiceMood(req.voiceMood);
+  const elevenMoodSettings =
+    mood === 'energetic'
+      ? { stability: 0.34, similarity_boost: 0.78, style: 0.55 }
+      : mood === 'emotional'
+        ? { stability: 0.38, similarity_boost: 0.8, style: 0.48 }
+        : mood === 'suspense'
+          ? { stability: 0.42, similarity_boost: 0.82, style: 0.42 }
+          : mood === 'spiritual'
+            ? { stability: 0.62, similarity_boost: 0.82, style: 0.25 }
+            : mood === 'cinematic'
+              ? { stability: 0.52, similarity_boost: 0.82, style: 0.35 }
+              : { stability: 0.45, similarity_boost: 0.78, style: 0.2 };
+
+  // Strip Gemini-specific bracket vocal tags so ElevenLabs doesn't read "[laughs]" literally
+  const elevenCleanText = sanitizeSubtitleDisplayText(req.text) || req.text.trim();
+
   // ElevenLabs v2 caps single requests at 5,000 chars; chunk cleanly along sentences for 5-15m videos
-  const textChunks = splitTextForTtsChunks(req.text, 3600);
+  const textChunks = splitTextForTtsChunks(elevenCleanText, 3600);
   const audioParts: Buffer[] = [];
 
   for (const chunkText of textChunks) {
@@ -674,8 +867,9 @@ async function generateWithElevenLabs(
           text: chunkText,
           model_id: 'eleven_multilingual_v2',
           voice_settings: {
-            stability: 0.45,
-            similarity_boost: 0.78,
+            stability: elevenMoodSettings.stability,
+            similarity_boost: elevenMoodSettings.similarity_boost,
+            style: elevenMoodSettings.style,
             speed: Math.max(0.7, Math.min(1.2, req.speed || 1.0)),
           },
         }),
@@ -733,12 +927,12 @@ async function generateWithGeminiTts(
   const profile = resolveStudioVoiceProfile(req.voiceId);
   const voiceName = profile.geminiVoiceName;
   const speedClamped = Math.max(0.75, Math.min(1.4, Number(req.speed || 1.0)));
+  const voiceMood = normalizeVoiceMood(req.voiceMood);
 
-  // Send ONLY the clean spoken Voiceover Script to Gemini TTS — never send visual instructions or
-  // natural-language prompt wrappers ("Read the following aloud..."), which TTS speaks out loud!
-  const parsedVoiceover = parseDelimitedScriptSections(req.text);
+  // Preserve emojis and safe inline vocal performance tags ([laughs], [sigh], [whispering], [short pause])
+  // while strictly stripping visual/camera instructions so Gemini TTS delivers rich human emotion.
   const pureSpokenText =
-    parsedVoiceover.voiceoverScript || sanitizeSpokenNarration(req.text) || req.text.trim();
+    prepareExpressiveTtsText(req.text) || sanitizeSpokenNarration(req.text) || req.text.trim();
 
   // Chunk long scripts (~1,600 chars / ~1.5-2 min per chunk) so 5-15 minute videos never hit Gemini TTS output limits
   const textChunks = splitTextForTtsChunks(pureSpokenText, 1600);
@@ -748,6 +942,7 @@ async function generateWithGeminiTts(
       const partRes = await generateWithGeminiTts({
         ...req,
         text: textChunks[idx],
+        voiceMood,
         speed: 1.0, // Apply tempo once after seamless concat so pacing stays uniform
       });
       partWavBuffers.push(partRes.buffer);
@@ -757,12 +952,14 @@ async function generateWithGeminiTts(
     return { buffer: pacedWav, ext: 'wav', mimeType: 'audio/wav' };
   }
 
+  const styledText = buildGeminiTtsStylePrompt(voiceMood, pureSpokenText);
+
   const requestBody = JSON.stringify({
     contents: [
       {
         parts: [
           {
-            text: pureSpokenText,
+            text: styledText,
           },
         ],
       },

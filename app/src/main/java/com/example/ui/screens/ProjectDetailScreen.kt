@@ -110,7 +110,7 @@ fun ProjectDetailScreen(
         rerenderRequest: RerenderProjectRequest?
     ) -> Unit,
     onPublishProject: (projectId: String, request: PublishProjectRequest) -> Unit,
-    onPreviewVoice: (voiceId: String, provider: String, language: String, speed: Double) -> Unit = { _, _, _, _ -> },
+    onPreviewVoice: (voiceId: String, provider: String, language: String, speed: Double, mood: String, fx: String) -> Unit = { _, _, _, _, _, _ -> },
     onStopVoicePreview: () -> Unit = {},
     onOpenVoiceStudio: () -> Unit = {},
     onNotifyUser: (message: String, isError: Boolean) -> Unit,
@@ -251,6 +251,8 @@ fun ProjectDetailScreen(
         voiceProvider = editor.editVoiceProvider,
         voiceId = editor.editVoiceId,
         voiceSpeed = editor.editVoiceSpeed,
+        voiceMood = editor.editVoiceMood,
+        voiceFx = editor.editVoiceFx,
         subtitlePreset = editor.editSubtitlePreset,
         subtitlePosition = editor.editSubtitlePosition,
         subtitlesEnabled = editor.editSubtitlesEnabled,
@@ -547,12 +549,28 @@ fun ProjectDetailScreen(
                             editor.editVoiceSpeed = it
                             regenerateVoiceOnRerender = true
                         },
+                        voiceMood = editor.editVoiceMood,
+                        voiceFx = editor.editVoiceFx,
+                        onVoiceMoodChange = {
+                            editor.editVoiceMood = it
+                            regenerateVoiceOnRerender = true
+                        },
+                        onVoiceFxChange = {
+                            editor.editVoiceFx = it
+                        },
                         voices = voiceState.voices,
                         previewingVoiceId = voiceState.previewingVoiceId,
                         playingVoiceId = voiceState.playingVoiceId,
                         previewError = voiceState.previewError,
                         onPreviewVoice = { vid ->
-                            onPreviewVoice(vid, editor.editVoiceProvider, project.language, editor.editVoiceSpeed)
+                            onPreviewVoice(
+                                vid,
+                                editor.editVoiceProvider,
+                                project.language,
+                                editor.editVoiceSpeed,
+                                editor.editVoiceMood,
+                                editor.editVoiceFx
+                            )
                         },
                         onStopPreview = onStopVoicePreview,
                         onOpenFullVoiceStudio = onOpenVoiceStudio
@@ -729,6 +747,8 @@ private class ProjectDetailEditorState(
     editVoiceProvider: String,
     editVoiceId: String,
     editVoiceSpeed: Double,
+    editVoiceMood: String,
+    editVoiceFx: String,
     editSubtitlesEnabled: Boolean,
     editSubtitlePreset: String,
     editSubtitlePosition: String,
@@ -766,6 +786,8 @@ private class ProjectDetailEditorState(
     var editVoiceProvider by mutableStateOf(editVoiceProvider)
     var editVoiceId by mutableStateOf(editVoiceId)
     var editVoiceSpeed by mutableDoubleStateOf(editVoiceSpeed)
+    var editVoiceMood by mutableStateOf(editVoiceMood)
+    var editVoiceFx by mutableStateOf(editVoiceFx)
     var editSubtitlesEnabled by mutableStateOf(editSubtitlesEnabled)
     var editSubtitlePreset by mutableStateOf(editSubtitlePreset)
     var editSubtitlePosition by mutableStateOf(editSubtitlePosition)
@@ -819,6 +841,8 @@ private fun buildProjectDetailEditorState(
         editVoiceProvider = project?.voiceProvider ?: "gemini_tts",
         editVoiceId = project?.voiceId?.ifBlank { "Charon" } ?: "Charon",
         editVoiceSpeed = project?.voiceSpeed ?: 1.0,
+        editVoiceMood = uploadMap["voice_mood"]?.toString()?.ifBlank { "auto" } ?: "auto",
+        editVoiceFx = uploadMap["voice_fx"]?.toString()?.ifBlank { "studio_clean" } ?: "studio_clean",
         editSubtitlesEnabled = subMap["enabled"] as? Boolean ?: true,
         editSubtitlePreset = subMap["preset"]?.toString()?.ifBlank { "mrbeast" } ?: "mrbeast",
         editSubtitlePosition = subMap["position"]?.toString()?.ifBlank { "bottom_safe" } ?: "bottom_safe",

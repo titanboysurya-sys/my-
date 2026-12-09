@@ -74,3 +74,21 @@ interface NotificationDao {
     @Query("DELETE FROM cached_notifications WHERE userId = :userId")
     suspend fun clearForUser(userId: String)
 }
+
+@Dao
+interface ScriptSessionDao {
+    @Query("SELECT * FROM cached_script_sessions WHERE userId = :userId ORDER BY updatedAt DESC")
+    fun observeSessions(userId: String): Flow<List<CachedScriptSessionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<CachedScriptSessionEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: CachedScriptSessionEntity)
+
+    @Query("DELETE FROM cached_script_sessions WHERE id = :id AND userId = :userId")
+    suspend fun deleteById(id: String, userId: String)
+
+    @Query("DELETE FROM cached_script_sessions WHERE userId = :userId")
+    suspend fun clearForUser(userId: String)
+}

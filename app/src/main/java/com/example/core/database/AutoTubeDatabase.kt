@@ -11,9 +11,10 @@ import androidx.room.RoomDatabase
         CachedJobEntity::class,
         CachedCredentialEntity::class,
         CachedYouTubeChannelEntity::class,
-        CachedNotificationEntity::class
+        CachedNotificationEntity::class,
+        CachedScriptSessionEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AutoTubeDatabase : RoomDatabase() {
@@ -22,6 +23,7 @@ abstract class AutoTubeDatabase : RoomDatabase() {
     abstract fun credentialDao(): CredentialDao
     abstract fun youTubeChannelDao(): YouTubeChannelDao
     abstract fun notificationDao(): NotificationDao
+    abstract fun scriptSessionDao(): ScriptSessionDao
 
     companion object {
         @Volatile

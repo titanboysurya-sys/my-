@@ -63,9 +63,11 @@ import com.example.ui.screens.ProjectDetailScreen
 import com.example.ui.screens.ProjectsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.ProviderStatusScreen
+import com.example.ui.screens.ScriptStudioScreen
 import com.example.ui.screens.VoiceSettingsScreen
 import com.example.ui.screens.YouTubeSettingsScreen
 import com.example.ui.theme.AutoTubeStudioTheme
+import com.example.ui.viewmodel.ScriptStudioViewModel
 import com.example.ui.viewmodel.StudioViewModel
 import com.example.ui.viewmodel.VoiceSettingsViewModel
 
@@ -79,6 +81,7 @@ object StudioRoutes {
     const val YOUTUBE_SETTINGS = "youtube_settings"
     const val PROVIDER_STATUS = "provider_status"
     const val VOICE_SETTINGS = "voice_settings"
+    const val SCRIPT_STUDIO = "script_studio"
     const val PROJECT_DETAIL = "project_detail/{projectId}"
     const val JOB_DETAIL = "job_detail/{jobId}"
 
@@ -113,6 +116,11 @@ class MainActivity : ComponentActivity() {
         VoiceSettingsViewModel.Factory(app, app.container.repository)
     }
 
+    private val scriptStudioViewModel: ScriptStudioViewModel by viewModels {
+        val app = application as AutoTubeApplication
+        ScriptStudioViewModel.Factory(app.container.repository)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -123,7 +131,8 @@ class MainActivity : ComponentActivity() {
             AutoTubeStudioTheme(darkTheme = settings.darkTheme) {
                 AutoTubeStudioRoot(
                     viewModel = viewModel,
-                    voiceSettingsViewModel = voiceSettingsViewModel
+                    voiceSettingsViewModel = voiceSettingsViewModel,
+                    scriptStudioViewModel = scriptStudioViewModel
                 )
             }
         }
@@ -156,13 +165,16 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AutoTubeStudioRoot(
     viewModel: StudioViewModel,
-    voiceSettingsViewModel: VoiceSettingsViewModel
+    voiceSettingsViewModel: VoiceSettingsViewModel,
+    scriptStudioViewModel: ScriptStudioViewModel
 ) {
     val context = LocalContext.current
     val session by viewModel.authSession.collectAsStateWithLifecycle()
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val voiceState by voiceSettingsViewModel.uiState.collectAsStateWithLifecycle()
+    val scriptStudioState by scriptStudioViewModel.uiState.collectAsStateWithLifecycle()
+    val pendingScriptTransfer by scriptStudioViewModel.pendingScriptTransfer.collectAsStateWithLifecycle()
     val projects by viewModel.projects.collectAsStateWithLifecycle()
     val jobs by viewModel.jobs.collectAsStateWithLifecycle()
     val credentials by viewModel.credentials.collectAsStateWithLifecycle()
@@ -337,6 +349,7 @@ private fun AutoTubeStudioRoot(
                                     },
                                     onOpenApiSettings = { navController.navigate(StudioRoutes.API_KEYS) },
                                     onOpenYouTubeSettings = { navController.navigate(StudioRoutes.YOUTUBE_SETTINGS) },
+                                    onOpenScriptStudioClick = { navController.navigate(StudioRoutes.SCRIPT_STUDIO) },
                                     onRefreshAnalytics = { viewModel.refreshYouTubeAnalytics() }
                                 )
                             }
@@ -363,6 +376,9 @@ private fun AutoTubeStudioRoot(
                                     },
                                     onStopVoicePreview = voiceSettingsViewModel::stopPreview,
                                     onOpenVoiceStudio = { navController.navigate(StudioRoutes.VOICE_SETTINGS) },
+                                    onOpenScriptStudio = { navController.navigate(StudioRoutes.SCRIPT_STUDIO) },
+                                    pendingScriptTransfer = pendingScriptTransfer,
+                                    onConsumeScriptTransfer = scriptStudioViewModel::consumeScriptTransfer,
                                     onToggleDefaultWatermark = { enabled ->
                                         viewModel.updateAppPreferences(watermarkEnabled = enabled)
                                     },
@@ -458,6 +474,31 @@ private fun AutoTubeStudioRoot(
                                     onStopPreview = voiceSettingsViewModel::stopPreview,
                                     onRefreshVoices = voiceSettingsViewModel::loadVoicesCatalog,
                                     onDismissFeedback = voiceSettingsViewModel::dismissFeedback,
+                                    onBack = { navController.popBackStack() }
+                                )
+                            }
+
+                            composable(StudioRoutes.SCRIPT_STUDIO) {
+                                ScriptStudioScreen(
+                                    uiState = scriptStudioState,
+                                    onSelectSession = scriptStudioViewModel::selectSession,
+                                    onCreateNewProject = { scriptStudioViewModel.createNewProject() },
+                                    onDeleteSession = scriptStudioViewModel::deleteSession,
+                                    onUpdateDraftPrompt = scriptStudioViewModel::updateDraftPrompt,
+                                    onSetProvider = scriptStudioViewModel::setProvider,
+                                    onSetLanguage = scriptStudioViewModel::setLanguage,
+                                    onSetNiche = scriptStudioViewModel::setNiche,
+                                    onSetDuration = scriptStudioViewModel::setDurationSeconds,
+                                    onSaveManualScript = scriptStudioViewModel::saveManualScriptEdit,
+                                    onSendMessage = scriptStudioViewModel::sendMessage,
+                                    onUseScriptInVideo = { title, script, lang, niche, dur ->
+                                        scriptStudioViewModel.transferScriptToVideo(title, script, lang, niche, dur)
+                                        navController.navigate(StudioRoutes.CREATE) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenApiKeys = { navController.navigate(StudioRoutes.API_KEYS) },
+                                    onDismissFeedback = scriptStudioViewModel::dismissFeedback,
                                     onBack = { navController.popBackStack() }
                                 )
                             }

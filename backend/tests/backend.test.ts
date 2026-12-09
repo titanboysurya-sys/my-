@@ -57,6 +57,12 @@ import {
   STUDIO_VOICE_CATALOG,
   wrapPcm16AsWav,
 } from '../src/services/voiceService.js';
+import {
+  buildScriptStudioPrompts,
+  normalizeScriptStudioSessions,
+  runScriptStudioTurn,
+  type ScriptStudioSession,
+} from '../src/services/scriptStudioService.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -2253,6 +2259,103 @@ test('Expressive TTS cues, clean emoji-free subtitles, Voice Mood style prompts,
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
+});
+
+test('AI Script Studio preserves persistent project memory, conversation history, and expressive cues across turns', async () => {
+  const baseSession: ScriptStudioSession = {
+    id: 'session-aarav-01',
+    title: 'Untitled Script Project',
+    niche: 'Mystery',
+    language: 'hi',
+    preferredProvider: 'groq',
+    durationSeconds: 60,
+    currentScript: '',
+    memorySummary: '',
+    messages: [],
+    createdAt: '2026-12-09T06:00:00.000Z',
+    updatedAt: '2026-12-09T06:00:00.000Z',
+  };
+
+  const capturedUserPrompts: string[] = [];
+  let turnNumber = 0;
+
+  const mockGroqAi: AIProviderClient = {
+    name: 'groq',
+    async generateJson<T>(_systemPrompt: string, userPrompt: string): Promise<T> {
+      turnNumber++;
+      capturedUserPrompts.push(userPrompt);
+      if (turnNumber === 1) {
+        return {
+          reply: 'Maine Part 1 ka suspenseful script taiyaar kar diya hai! Aap ismein changes ya Part 2 bol sakte ho.',
+          script: '[whispering] Raat ke 2 baje Aarav ko jungle ke beech ek chamakta hua mandir mila 😱 [short pause] Darwaze par likha tha — andar aane wala kabhi wapas nahi gaya! 🔥',
+          title: 'Aarav & The Hidden Forest Temple',
+          memorySummary: 'Hero: Aarav. Setting: Haunted forest temple at 2 AM with cursed door inscription. Tone: Suspenseful Hinglish mystery. Part 1 complete.',
+        } as T;
+      }
+      return {
+        reply: 'Part 2 ko Part 1 ke exact cliffhanger se aage badha diya hai!',
+        script: '[gasp] Jaise hi Aarav ne bhaari patthar ka darwaza khola, andar hawa ruk gayi 😱 [short pause] Saamne rakhi purani diary par khud Aarav ka naam likha tha! 🔥',
+        title: 'Should Not Overwrite Established Title',
+        memorySummary: 'Hero: Aarav entered temple (Part 2) and found an ancient diary bearing his own name. Tone: Suspenseful Hinglish mystery.',
+      } as T;
+    },
+  };
+
+  // Turn 1: Create initial script on a fresh project
+  const turn1 = await runScriptStudioTurn(
+    mockGroqAi,
+    baseSession,
+    'Aarav naam ke ladke par ek 60 second ka mysterious forest temple reel script likho'
+  );
+
+  assert.equal(turn1.providerUsed, 'groq');
+  assert.equal(turn1.updatedSession.title, 'Aarav & The Hidden Forest Temple');
+  assert.equal(turn1.updatedSession.messages.length, 2);
+  assert.ok(turn1.updatedSession.currentScript.includes('[whispering]'), 'Expressive vocal tags must be preserved in script');
+  assert.ok(turn1.updatedSession.currentScript.includes('😱'), 'Expressive emojis must be preserved in script');
+  assert.ok(turn1.updatedSession.memorySummary.includes('Aarav'), 'Memory summary must capture established characters');
+
+  // Turn 2: Continue the same project — prompt MUST carry Turn 1 memory, currentScript, and prior messages
+  const turn2PromptCheck = buildScriptStudioPrompts(
+    turn1.updatedSession,
+    'Ab Part 2 likho jahan Aarav mandir ke andar jaata hai'
+  );
+  assert.ok(turn2PromptCheck.userPrompt.includes('Aarav & The Hidden Forest Temple'));
+  assert.ok(turn2PromptCheck.userPrompt.includes('cursed door inscription'));
+  assert.ok(turn2PromptCheck.userPrompt.includes('chamakta hua mandir'));
+
+  const turn2 = await runScriptStudioTurn(
+    mockGroqAi,
+    turn1.updatedSession,
+    'Ab Part 2 likho jahan Aarav mandir ke andar jaata hai'
+  );
+
+  assert.equal(capturedUserPrompts.length, 2);
+  assert.ok(
+    capturedUserPrompts[1].includes('Haunted forest temple'),
+    'Turn 2 LLM call must inject persisted Turn 1 memory summary'
+  );
+  assert.equal(
+    turn2.updatedSession.title,
+    'Aarav & The Hidden Forest Temple',
+    'Established project title must stay stable across follow-up turns'
+  );
+  assert.equal(
+    turn2.updatedSession.messages.length,
+    4,
+    'Previous turns must never be wiped when continuing work on the same project'
+  );
+  assert.ok(turn2.updatedSession.currentScript.includes('[gasp]'));
+  assert.ok(turn2.updatedSession.memorySummary.includes('ancient diary'));
+
+  // Round-trip normalization (as stored in Supabase profiles.preferences.script_studio_sessions)
+  const normalized = normalizeScriptStudioSessions([turn2.updatedSession, null, { bad: true }]);
+  assert.equal(normalized.length, 2);
+  const restored = normalized.find((s) => s.id === 'session-aarav-01');
+  assert.ok(restored);
+  assert.equal(restored.messages.length, 4);
+  assert.equal(restored.preferredProvider, 'groq');
+  assert.ok(restored.memorySummary.includes('ancient diary'));
 });
 
 

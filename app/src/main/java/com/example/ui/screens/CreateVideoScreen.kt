@@ -54,6 +54,7 @@ import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
 import com.example.ui.components.defaultCountryForLanguage
 import com.example.ui.theme.SignalCrimson
+import com.example.ui.viewmodel.ScriptDraftTransfer
 import com.example.ui.viewmodel.StudioUiState
 import com.example.ui.viewmodel.VoiceSettingsUiState
 import java.util.Calendar
@@ -96,6 +97,9 @@ fun CreateVideoScreen(
     onPreviewVoice: (voiceId: String, provider: String, language: String, speed: Double) -> Unit,
     onStopVoicePreview: () -> Unit,
     onOpenVoiceStudio: () -> Unit,
+    onOpenScriptStudio: () -> Unit = {},
+    pendingScriptTransfer: ScriptDraftTransfer? = null,
+    onConsumeScriptTransfer: () -> Unit = {},
     onToggleDefaultWatermark: (Boolean) -> Unit = {},
     onGenerateVideo: (CreateProjectRequest) -> Unit,
     onGenerateBulkSeries: (BulkCreateProjectsRequest) -> Unit = {}
@@ -135,6 +139,23 @@ fun CreateVideoScreen(
     LaunchedEffect(settings.watermarkEnabled) {
         watermarkEnabled = settings.watermarkEnabled
         outroBrandingEnabled = settings.watermarkEnabled
+    }
+    LaunchedEffect(pendingScriptTransfer) {
+        val transfer = pendingScriptTransfer ?: return@LaunchedEffect
+        scriptMode = "custom"
+        customScript = transfer.script
+        customScriptError = false
+        if (transfer.title.isNotBlank() && transfer.title != "Untitled Script Project") {
+            topic = transfer.title
+        }
+        if (STUDIO_LANGUAGES.any { it.first == transfer.language }) {
+            selectedLanguage = transfer.language
+        }
+        if (ALL_STUDIO_NICHES.any { it.equals(transfer.niche, ignoreCase = true) }) {
+            selectedNiche = ALL_STUDIO_NICHES.first { it.equals(transfer.niche, ignoreCase = true) }
+        }
+        selectedDuration = transfer.durationSeconds.coerceIn(15, 1800)
+        onConsumeScriptTransfer()
     }
     var subscribeCtaEnabled by rememberSaveable { mutableStateOf(false) }
     var characterBible by rememberSaveable { mutableStateOf("") }
@@ -276,7 +297,8 @@ fun CreateVideoScreen(
                 },
                 onFillBulkFromResearch = {
                     bulkTopicsText = uiState.topicSuggestions.take(7).joinToString("\n") { it.topic }
-                }
+                },
+                onOpenScriptStudio = onOpenScriptStudio
             )
         }
 

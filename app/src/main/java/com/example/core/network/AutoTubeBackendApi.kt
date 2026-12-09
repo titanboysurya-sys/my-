@@ -162,6 +162,30 @@ interface AutoTubeBackendApi {
     @GET("api/notifications")
     suspend fun getNotifications(): NotificationsListResponse
 
+    // AI Script Studio (Conversational Script Writer & History)
+    @GET("api/script-studio/sessions")
+    suspend fun getScriptStudioSessions(): ScriptStudioSessionsResponse
+
+    @POST("api/script-studio/sessions")
+    suspend fun createScriptStudioSession(
+        @Body request: CreateScriptStudioSessionRequest
+    ): ScriptStudioSessionResponse
+
+    @PUT("api/script-studio/sessions/{id}")
+    suspend fun updateScriptStudioSession(
+        @Path("id") id: String,
+        @Body request: UpdateScriptStudioSessionRequest
+    ): ScriptStudioSessionResponse
+
+    @DELETE("api/script-studio/sessions/{id}")
+    suspend fun deleteScriptStudioSession(@Path("id") id: String): SimpleStatusResponse
+
+    @POST("api/script-studio/sessions/{id}/messages")
+    suspend fun sendScriptStudioMessage(
+        @Path("id") id: String,
+        @Body request: SendScriptStudioMessageRequest
+    ): SendScriptStudioMessageResponse
+
     // Account Deletion (Play Store & Multi-User Production Compliance)
     @DELETE("api/account")
     suspend fun deleteAccount(): SimpleStatusResponse

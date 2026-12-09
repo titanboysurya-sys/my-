@@ -39,6 +39,13 @@ import {
   researchTopicsWithAI,
 } from '../services/aiProvider.js';
 import {
+  createUserScriptStudioSession,
+  deleteUserScriptStudioSession,
+  listUserScriptStudioSessions,
+  sendUserScriptStudioMessage,
+  updateUserScriptStudioSession,
+} from '../services/scriptStudioService.js';
+import {
   deleteUserCredential,
   listUserCredentials,
   upsertUserCredential,
@@ -2612,6 +2619,96 @@ apiRouter.get('/notifications', async (req: AuthenticatedRequest, res: Response)
     res.status(500).json({ error: sanitizeErrorMessage(err) });
   }
 });
+
+// =========================================================================
+// AI Script Studio (Conversational Script Writer with Persistent Project Memory)
+// =========================================================================
+apiRouter.get('/script-studio/sessions', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    const sessions = await listUserScriptStudioSessions(userId);
+    res.json({ sessions });
+  } catch (err) {
+    res.status(500).json({ error: sanitizeErrorMessage(err) });
+  }
+});
+
+apiRouter.post('/script-studio/sessions', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    const body = z
+      .object({
+        title: z.string().max(100).optional(),
+        niche: z.string().max(60).optional(),
+        language: z.string().max(24).optional(),
+        preferredProvider: z.enum(['auto', 'groq', 'gemini']).default('auto'),
+        durationSeconds: z.number().int().min(15).max(1800).default(60),
+        initialScript: z.string().max(20000).optional(),
+      })
+      .parse(req.body || {});
+    const session = await createUserScriptStudioSession(userId, body);
+    res.status(201).json({ session });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeErrorMessage(err) });
+  }
+});
+
+apiRouter.put('/script-studio/sessions/:id', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    const sessionId = z.string().min(4).max(80).parse(req.params.id);
+    const body = z
+      .object({
+        title: z.string().max(100).optional(),
+        niche: z.string().max(60).optional(),
+        language: z.string().max(24).optional(),
+        preferredProvider: z.enum(['auto', 'groq', 'gemini']).optional(),
+        durationSeconds: z.number().int().min(15).max(1800).optional(),
+        currentScript: z.string().max(20000).optional(),
+      })
+      .parse(req.body || {});
+    const session = await updateUserScriptStudioSession(userId, sessionId, body);
+    res.json({ session });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeErrorMessage(err) });
+  }
+});
+
+apiRouter.delete('/script-studio/sessions/:id', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    const sessionId = z.string().min(4).max(80).parse(req.params.id);
+    await deleteUserScriptStudioSession(userId, sessionId);
+    res.json({ status: 'deleted' });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeErrorMessage(err) });
+  }
+});
+
+apiRouter.post(
+  '/script-studio/sessions/:id/messages',
+  sensitiveRateLimiter,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const userId = getAuthUserId(req);
+      const sessionId = z.string().min(4).max(80).parse(req.params.id);
+      const body = z
+        .object({
+          message: z.string().min(1).max(4000),
+          preferredProvider: z.enum(['auto', 'groq', 'gemini']).optional(),
+          language: z.string().max(24).optional(),
+          niche: z.string().max(60).optional(),
+          durationSeconds: z.number().int().min(15).max(1800).optional(),
+        })
+        .parse(req.body || {});
+
+      const result = await sendUserScriptStudioMessage(userId, sessionId, body);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: sanitizeErrorMessage(err) });
+    }
+  }
+);
 
 
 async function enforceUserJobQuota(userId: string): Promise<void> {

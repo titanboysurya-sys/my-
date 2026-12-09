@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SmartDisplay
@@ -68,7 +69,8 @@ internal fun CreateScriptSourceCard(
     onBulkScheduleIntervalChange: (Int) -> Unit,
     onTopicTypeChange: (String) -> Unit,
     onResearchClick: (count: Int) -> Unit,
-    onFillBulkFromResearch: () -> Unit
+    onFillBulkFromResearch: () -> Unit,
+    onOpenScriptStudio: () -> Unit = {}
 ) {
     val customWordCount = remember(customScript) {
         customScript.trim().split(Regex("\\s+")).count { it.isNotBlank() }
@@ -112,6 +114,18 @@ internal fun CreateScriptSourceCard(
                     label = { Text("Bulk Series (2-7)") },
                     modifier = Modifier.testTag("create_script_mode_bulk_chip")
                 )
+            }
+
+            OutlinedButton(
+                onClick = onOpenScriptStudio,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("create_open_script_studio_button")
+            ) {
+                Icon(Icons.Rounded.Forum, contentDescription = null, tint = PipelineCyan, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("AI Script Studio (Chat, History & Use in Video)")
             }
 
             if (scriptMode == "bulk") {

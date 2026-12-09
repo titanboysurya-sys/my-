@@ -720,5 +720,78 @@ data class NotificationsListResponse(
 data class SimpleStatusResponse(
     val deleted: Boolean? = null,
     val removed: Boolean? = null,
-    val disconnected: Boolean? = null
+    val disconnected: Boolean? = null,
+    val status: String? = null
+)
+
+// --- AI Script Studio (Conversational Script Writer with Persistent Project Memory) ---
+@JsonClass(generateAdapter = true)
+data class ScriptStudioMessageDto(
+    val id: String = "",
+    val role: String = "user",
+    val content: String = "",
+    val scriptDraft: String? = null,
+    val providerUsed: String? = null,
+    val createdAt: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ScriptStudioSessionDto(
+    val id: String = "",
+    val title: String = "Untitled Script Project",
+    val niche: String = "Facts",
+    val language: String = "hi",
+    val preferredProvider: String = "auto",
+    val durationSeconds: Int = 60,
+    val currentScript: String = "",
+    val memorySummary: String = "",
+    val messages: List<ScriptStudioMessageDto> = emptyList(),
+    val createdAt: String = "",
+    val updatedAt: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ScriptStudioSessionsResponse(
+    val sessions: List<ScriptStudioSessionDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ScriptStudioSessionResponse(
+    val session: ScriptStudioSessionDto
+)
+
+@JsonClass(generateAdapter = true)
+data class CreateScriptStudioSessionRequest(
+    val title: String? = null,
+    val niche: String = "Facts",
+    val language: String = "hi",
+    val preferredProvider: String = "auto",
+    val durationSeconds: Int = 60,
+    val initialScript: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class UpdateScriptStudioSessionRequest(
+    val title: String? = null,
+    val niche: String? = null,
+    val language: String? = null,
+    val preferredProvider: String? = null,
+    val durationSeconds: Int? = null,
+    val currentScript: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SendScriptStudioMessageRequest(
+    val message: String,
+    val preferredProvider: String? = null,
+    val language: String? = null,
+    val niche: String? = null,
+    val durationSeconds: Int? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SendScriptStudioMessageResponse(
+    val session: ScriptStudioSessionDto,
+    val assistantMessage: ScriptStudioMessageDto,
+    val providerUsed: String = ""
 )

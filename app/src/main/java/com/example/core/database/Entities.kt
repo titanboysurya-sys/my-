@@ -89,3 +89,22 @@ data class CachedNotificationEntity(
     val body: String,
     val createdAt: String
 )
+
+@Entity(
+    tableName = "cached_script_sessions",
+    indices = [Index(value = ["userId", "updatedAt"])]
+)
+data class CachedScriptSessionEntity(
+    @PrimaryKey val id: String,
+    val userId: String,
+    val title: String,
+    val niche: String,
+    val language: String,
+    val preferredProvider: String,
+    val durationSeconds: Int,
+    val currentScript: String,
+    val memorySummary: String,
+    val messagesJson: String,
+    val createdAt: String,
+    val updatedAt: String
+)

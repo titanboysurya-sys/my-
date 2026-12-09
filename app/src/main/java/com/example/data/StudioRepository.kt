@@ -5,9 +5,18 @@ import com.example.core.database.CachedCredentialEntity
 import com.example.core.database.CachedJobEntity
 import com.example.core.database.CachedNotificationEntity
 import com.example.core.database.CachedProjectEntity
+import com.example.core.database.CachedScriptSessionEntity
 import com.example.core.database.CachedYouTubeChannelEntity
 import com.example.core.datastore.StudioAppSettings
 import com.example.core.datastore.StudioPreferencesStore
+import com.example.core.network.CreateScriptStudioSessionRequest
+import com.example.core.network.ScriptStudioMessageDto
+import com.example.core.network.ScriptStudioSessionDto
+import com.example.core.network.SendScriptStudioMessageRequest
+import com.example.core.network.SendScriptStudioMessageResponse
+import com.example.core.network.UpdateScriptStudioSessionRequest
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import com.example.core.network.CreateProjectRequest
 import com.example.core.network.CreateProjectResponse
 import com.example.core.network.CredentialInputRequest
@@ -55,6 +64,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import java.io.IOException
@@ -85,8 +95,22 @@ class StudioRepository(
         if (session == null) flowOf(emptyList()) else database.youTubeChannelDao().observeChannels(session.userId)
     }
 
+    private val scriptMessagesAdapter = Moshi.Builder().build().adapter<List<ScriptStudioMessageDto>>(
+        Types.newParameterizedType(List::class.java, ScriptStudioMessageDto::class.java)
+    )
+
     val notificationsFlow: Flow<List<CachedNotificationEntity>> = authSession.flatMapLatest { session ->
         if (session == null) flowOf(emptyList()) else database.notificationDao().observeNotifications(session.userId)
+    }
+
+    val scriptStudioSessionsFlow: Flow<List<ScriptStudioSessionDto>> = authSession.flatMapLatest { session ->
+        if (session == null) {
+            flowOf(emptyList())
+        } else {
+            database.scriptSessionDao().observeSessions(session.userId).map { entities ->
+                entities.map { it.toDto() }
+            }
+        }
     }
 
     fun observeJobById(jobId: String): Flow<CachedJobEntity?> = authSession.flatMapLatest { session ->
@@ -357,6 +381,7 @@ class StudioRepository(
         database.credentialDao().clearForUser(uid)
         database.youTubeChannelDao().clearForUser(uid)
         database.notificationDao().clearForUser(uid)
+        database.scriptSessionDao().clearForUser(uid)
     }
 
     suspend fun deleteAccountAndData(): Result<Unit> = safeApiCall {
@@ -787,6 +812,81 @@ class StudioRepository(
         completedStagesCsv = (completedStages ?: emptyList()).joinToString(","),
         retryCount = retryCount,
         errorMessage = errorMessage,
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    // --- AI Script Studio (Persistent Conversational Script Projects) ---
+    suspend fun refreshScriptStudioSessions(): Result<List<ScriptStudioSessionDto>> = safeApiCall {
+        val uid = requireUserId()
+        val sessions = client.backendApi().getScriptStudioSessions().sessions
+        database.scriptSessionDao().clearForUser(uid)
+        if (sessions.isNotEmpty()) {
+            database.scriptSessionDao().upsertAll(sessions.map { it.toEntity(uid) })
+        }
+        sessions
+    }
+
+    suspend fun createScriptStudioSession(
+        request: CreateScriptStudioSessionRequest
+    ): Result<ScriptStudioSessionDto> = safeApiCall {
+        val uid = requireUserId()
+        val session = client.backendApi().createScriptStudioSession(request).session
+        database.scriptSessionDao().upsert(session.toEntity(uid))
+        session
+    }
+
+    suspend fun updateScriptStudioSession(
+        sessionId: String,
+        request: UpdateScriptStudioSessionRequest
+    ): Result<ScriptStudioSessionDto> = safeApiCall {
+        val uid = requireUserId()
+        val session = client.backendApi().updateScriptStudioSession(sessionId, request).session
+        database.scriptSessionDao().upsert(session.toEntity(uid))
+        session
+    }
+
+    suspend fun deleteScriptStudioSession(sessionId: String): Result<Unit> = safeApiCall {
+        val uid = requireUserId()
+        client.backendApi().deleteScriptStudioSession(sessionId)
+        database.scriptSessionDao().deleteById(sessionId, uid)
+    }
+
+    suspend fun sendScriptStudioMessage(
+        sessionId: String,
+        request: SendScriptStudioMessageRequest
+    ): Result<SendScriptStudioMessageResponse> = safeApiCall {
+        val uid = requireUserId()
+        val resp = client.backendApi().sendScriptStudioMessage(sessionId, request)
+        database.scriptSessionDao().upsert(resp.session.toEntity(uid))
+        resp
+    }
+
+    private fun ScriptStudioSessionDto.toEntity(uid: String) = CachedScriptSessionEntity(
+        id = id,
+        userId = uid,
+        title = title,
+        niche = niche,
+        language = language,
+        preferredProvider = preferredProvider,
+        durationSeconds = durationSeconds,
+        currentScript = currentScript,
+        memorySummary = memorySummary,
+        messagesJson = runCatching { scriptMessagesAdapter.toJson(messages) }.getOrDefault("[]"),
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+
+    private fun CachedScriptSessionEntity.toDto() = ScriptStudioSessionDto(
+        id = id,
+        title = title,
+        niche = niche,
+        language = language,
+        preferredProvider = preferredProvider,
+        durationSeconds = durationSeconds,
+        currentScript = currentScript,
+        memorySummary = memorySummary,
+        messages = runCatching { scriptMessagesAdapter.fromJson(messagesJson) }.getOrNull().orEmpty(),
         createdAt = createdAt,
         updatedAt = updatedAt
     )

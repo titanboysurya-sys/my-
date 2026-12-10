@@ -45,6 +45,7 @@ import com.example.core.network.BulkCreateProjectsRequest
 import com.example.core.network.CreateProjectRequest
 import com.example.core.network.TopicResearchRequest
 import com.example.ui.components.BrandingAndMixerSection
+import com.example.ui.components.StoryVoiceCastSection
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.components.StudioTimePickerDialog
 import com.example.ui.components.SubtitleStyleSelectorSection
@@ -54,6 +55,7 @@ import com.example.ui.components.VisualPrecisionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
 import com.example.ui.components.defaultCountryForLanguage
+import com.example.ui.components.defaultFamilyStoryCast
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.viewmodel.ScriptDraftTransfer
 import com.example.ui.viewmodel.StudioUiState
@@ -96,6 +98,7 @@ fun CreateVideoScreen(
     onSetVoiceMood: (String) -> Unit = {},
     onSetVoiceFx: (String) -> Unit = {},
     onPreviewVoice: (voiceId: String, provider: String, language: String, speed: Double) -> Unit,
+    onPreviewCastMember: (voiceId: String, provider: String, language: String, speed: Double, roleType: String, mood: String) -> Unit = { _, _, _, _, _, _ -> },
     onStopVoicePreview: () -> Unit,
     onOpenVoiceStudio: () -> Unit,
     onOpenScriptStudio: () -> Unit = {},
@@ -143,6 +146,9 @@ fun CreateVideoScreen(
     var watermarkSize by rememberSaveable { mutableStateOf("medium") }
     var outroBrandingEnabled by rememberSaveable { mutableStateOf(settings.watermarkEnabled) }
     var outroBrandingText by rememberSaveable { mutableStateOf("Made by Yashora Reel Generator") }
+    var subscribeCtaEnabled by rememberSaveable { mutableStateOf(false) }
+    var characterBible by rememberSaveable { mutableStateOf("") }
+    var voiceCast by remember { mutableStateOf(defaultFamilyStoryCast(enabled = false)) }
     LaunchedEffect(settings.watermarkEnabled) {
         watermarkEnabled = settings.watermarkEnabled
         outroBrandingEnabled = settings.watermarkEnabled
@@ -162,10 +168,14 @@ fun CreateVideoScreen(
             selectedNiche = ALL_STUDIO_NICHES.first { it.equals(transfer.niche, ignoreCase = true) }
         }
         selectedDuration = transfer.durationSeconds.coerceIn(15, 1800)
+        if (transfer.voiceCast != null && transfer.voiceCast.enabled && transfer.voiceCast.members.size >= 2) {
+            voiceCast = transfer.voiceCast
+        }
+        if (!transfer.characterBible.isNullOrBlank()) {
+            characterBible = transfer.characterBible
+        }
         onConsumeScriptTransfer()
     }
-    var subscribeCtaEnabled by rememberSaveable { mutableStateOf(false) }
-    var characterBible by rememberSaveable { mutableStateOf("") }
     var narrationVolume by rememberSaveable { mutableStateOf(1.05) }
     var musicVolume by rememberSaveable { mutableStateOf(0.16) }
     var sfxVolume by rememberSaveable { mutableStateOf(1.0) }
@@ -359,6 +369,28 @@ fun CreateVideoScreen(
                     },
                     onStopPreview = onStopVoicePreview,
                     onOpenFullVoiceStudio = onOpenVoiceStudio,
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+        }
+
+        item {
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                StoryVoiceCastSection(
+                    voiceCast = voiceCast,
+                    voices = voiceState.voices,
+                    onVoiceCastChange = { voiceCast = it },
+                    onPreviewMember = { vid, roleType, mood ->
+                        onPreviewCastMember(vid, voiceState.selectedProvider, selectedLanguage, voiceState.voiceSpeed, roleType, mood)
+                    },
+                    previewingVoiceId = voiceState.previewingVoiceId,
+                    playingVoiceId = voiceState.playingVoiceId,
+                    onStopPreview = onStopVoicePreview,
+                    seriesLockBadge = scriptMode == "bulk",
                     modifier = Modifier.padding(16.dp)
                 )
             }
@@ -587,7 +619,8 @@ fun CreateVideoScreen(
                                 narrationVolume = narrationVolume,
                                 musicVolume = musicVolume,
                                 sfxVolume = sfxVolume,
-                                duckingEnabled = duckingEnabled
+                                duckingEnabled = duckingEnabled,
+                                voiceCast = voiceCast.takeIf { it.enabled && it.members.size >= 2 }
                             )
                         )
                         return@Button
@@ -667,7 +700,8 @@ fun CreateVideoScreen(
                             narrationVolume = narrationVolume,
                             musicVolume = musicVolume,
                             sfxVolume = sfxVolume,
-                            duckingEnabled = duckingEnabled
+                            duckingEnabled = duckingEnabled,
+                            voiceCast = voiceCast.takeIf { it.enabled && it.members.size >= 2 }
                         )
                     )
                 },

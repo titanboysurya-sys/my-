@@ -53,6 +53,12 @@ import {
   type VoiceProviderName,
 } from './voiceService.js';
 import {
+  normalizeVoiceCastConfig,
+  parseMultiSpeakerDialogueTurns,
+  stripMultiSpeakerLabelsForSubtitles,
+  type VoiceCastConfig,
+} from './multiSpeakerService.js';
+import {
   alignNarrationWithGroqWhisper,
   alignScenesWithGeminiAudio,
   detectAudioSpeechIntervals,
@@ -184,7 +190,8 @@ export function reconcileClipsSubtitleCoverage(
  */
 export function resolvePipelineScriptFromCustomInput(
   rawCustomScript: string,
-  fallbackTitle: string
+  fallbackTitle: string,
+  voiceCast?: VoiceCastConfig | null
 ): {
   titleIdea: string;
   hook: string;
@@ -197,13 +204,26 @@ export function resolvePipelineScriptFromCustomInput(
 } {
   const trimmed = rawCustomScript.trim();
   const parsed = parseDelimitedScriptSections(trimmed);
-  const narrationText =
+  const multiActive = Boolean(voiceCast?.enabled && voiceCast.members.length >= 2);
+
+  let narrationText =
     (parsed.hasExplicitDelimiters && parsed.voiceoverScript) ||
     parsed.voiceoverScript ||
     sanitizeSpokenNarration(trimmed) ||
     trimmed;
-  const words = narrationText.split(/\s+/).filter(Boolean);
-  const sentences = narrationText
+
+  if (multiActive && voiceCast) {
+    const turns = parseMultiSpeakerDialogueTurns(trimmed, voiceCast);
+    if (turns.length > 0) {
+      narrationText = turns.map((t) => `${t.member.speaker}: ${t.expressiveText}`).join('\n');
+    }
+  }
+
+  const spokenForCounts = multiActive
+    ? stripMultiSpeakerLabelsForSubtitles(narrationText, voiceCast)
+    : narrationText;
+  const words = spokenForCounts.split(/\s+/).filter(Boolean);
+  const sentences = spokenForCounts
     .split(/(?<=[.!?।])\s+|\r?\n+/)
     .map((s) => s.trim())
     .filter(Boolean);
@@ -215,7 +235,9 @@ export function resolvePipelineScriptFromCustomInput(
     titleIdea: (fallbackTitle || hook || 'Custom Script Video').slice(0, 100),
     hook: hook.slice(0, 180),
     narrationText,
-    fullScript: formatDelimitedScriptDocument(narrationText, parsed.videoVisualInstructions || ''),
+    fullScript: multiActive
+      ? narrationText
+      : formatDelimitedScriptDocument(narrationText, parsed.videoVisualInstructions || ''),
     visualInstructions: parsed.videoVisualInstructions || '',
     ending: ending.slice(0, 180),
     wordCount: words.length,
@@ -329,6 +351,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       subscribe_cta_enabled?: boolean;
       voice_mood?: string;
       voice_fx?: string;
+      voice_cast?: unknown;
       visual_mode?: string;
       visual_art_style?: string;
       vision_verify?: boolean;
@@ -347,6 +370,8 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         : normalizeBgmMood(uploadCfgTop.bgm_mood);
     const voiceMood = normalizeVoiceMood(uploadCfgTop.voice_mood);
     const voiceFx = normalizeVoiceFx(uploadCfgTop.voice_fx);
+    const voiceCast = normalizeVoiceCastConfig(uploadCfgTop.voice_cast);
+    const isMultiSpeakerActive = Boolean(voiceCast?.enabled && voiceCast.members.length >= 2);
     const visualMode = normalizeVisualMatchMode(uploadCfgTop.visual_mode);
     const visualArtStyle = normalizeVisualArtStyle(uploadCfgTop.visual_art_style);
     const visionVerifyEnabled = uploadCfgTop.vision_verify !== false;
@@ -564,7 +589,8 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         );
         const customParsed = resolvePipelineScriptFromCustomInput(
           customScriptRaw,
-          project.title || resolvedTopic
+          project.title || resolvedTopic,
+          voiceCast
         );
         const nextVersion = (latestScript?.version || 0) + 1;
         const { data: savedScript, error: scriptErr } = await supabase
@@ -591,7 +617,16 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         latestScript = savedScript;
         markStageDone('generating_script');
       } else {
-        await updateJobStage(job.id, project.id, 'generating_script', 18, 'Writing high-retention viral narration script', completedStages);
+        await updateJobStage(
+          job.id,
+          project.id,
+          'generating_script',
+          18,
+          isMultiSpeakerActive
+            ? `Writing multi-speaker story script (${voiceCast?.members.length} voices)`
+            : 'Writing high-retention viral narration script',
+          completedStages
+        );
         const generated = await generateScriptWithAI(ai, {
           topic: resolvedTopic,
           niche: project.niche,
@@ -600,6 +635,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
           durationSeconds: project.duration_seconds,
           hookStyle,
           references,
+          voiceCast,
         });
 
         const nextVersion = (latestScript?.version || 0) + 1;
@@ -666,11 +702,14 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       const parsedFromSavedScript = parseDelimitedScriptSections(
         latestScript.script_text || latestScript.narration_text || ''
       );
-      const pureVoiceoverForScenes =
-        parseDelimitedScriptSections(latestScript.narration_text || '').voiceoverScript ||
-        parsedFromSavedScript.voiceoverScript ||
-        latestScript.narration_text ||
-        latestScript.script_text;
+      const rawNarrationForScenes =
+        latestScript.narration_text || latestScript.script_text || '';
+      const pureVoiceoverForScenes = isMultiSpeakerActive
+        ? stripMultiSpeakerLabelsForSubtitles(rawNarrationForScenes, voiceCast)
+        : parseDelimitedScriptSections(latestScript.narration_text || '').voiceoverScript ||
+          parsedFromSavedScript.voiceoverScript ||
+          latestScript.narration_text ||
+          latestScript.script_text;
       const scriptWordCount = pureVoiceoverForScenes.split(/\s+/).filter(Boolean).length;
       const sceneBreakdownDuration =
         isCustomScriptMode && scriptWordCount >= 6
@@ -1232,9 +1271,13 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
     const parsedNarration = parseDelimitedScriptSections(
       latestScript.narration_text || latestScript.script_text || ''
     );
-    const cleanNarrationText =
-      parsedNarration.voiceoverScript ||
-      sanitizeSpokenNarration(latestScript.narration_text || latestScript.script_text);
+    const cleanNarrationText = isMultiSpeakerActive
+      ? stripMultiSpeakerLabelsForSubtitles(
+          latestScript.narration_text || latestScript.script_text || '',
+          voiceCast
+        )
+      : parsedNarration.voiceoverScript ||
+        sanitizeSpokenNarration(latestScript.narration_text || latestScript.script_text);
 
     const syncedTimelineClips = reconcileClipsSubtitleCoverage(timelineClips, cleanNarrationText);
     // Lock TTS synthesis 1:1 verbatim to the exact scene beats while preserving user emojis &
@@ -1249,12 +1292,18 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       : prepareExpressiveTtsText(latestScript.narration_text || latestScript.script_text || '');
     const sourceTtsWords = sanitizeSubtitleDisplayText(expressiveSourceTts).split(/\s+/).filter(Boolean).length;
     const sceneTtsWords = sanitizeSubtitleDisplayText(sceneJoinedNarration).split(/\s+/).filter(Boolean).length;
-    const ttsSpokenText =
+    const singleSpeakerTtsText =
       expressiveSourceTts &&
       sceneTtsWords > 0 &&
       Math.abs(sourceTtsWords - sceneTtsWords) <= Math.max(4, Math.round(sceneTtsWords * 0.15))
         ? expressiveSourceTts
         : sceneJoinedNarration || prepareExpressiveTtsText(cleanNarrationText) || cleanNarrationText;
+
+    const ttsSpokenText = isMultiSpeakerActive
+      ? (isCustomScriptMode
+          ? customScriptRaw
+          : latestScript.narration_text || latestScript.script_text || singleSpeakerTtsText)
+      : singleSpeakerTtsText;
 
     // =========================================================================
     // STAGE 6: Voice Generation (Gemini TTS / ElevenLabs) — cached on retry
@@ -1277,7 +1326,16 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
     }
 
     if (!localNarrationPath) {
-      await updateJobStage(job.id, project.id, 'generating_voice', 62, 'Synthesizing expressive studio voice-over', completedStages);
+      await updateJobStage(
+        job.id,
+        project.id,
+        'generating_voice',
+        62,
+        isMultiSpeakerActive
+          ? `Synthesizing multi-speaker story voices (${voiceCast?.members.length} characters)`
+          : 'Synthesizing expressive studio voice-over',
+        completedStages
+      );
       const voiceResult = await synthesizeNarration({
         userId: job.user_id,
         projectId: project.id,
@@ -1288,6 +1346,20 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         speed: Number(project.voice_speed || 1.0),
         voiceMood,
         voiceFx,
+        voiceCast: isMultiSpeakerActive ? voiceCast : null,
+        onTurnProgress: isMultiSpeakerActive
+          ? (done, total, speaker) => {
+              const pct = Math.min(67, 62 + Math.round((done / Math.max(1, total)) * 5));
+              void updateJobStage(
+                job.id,
+                project.id,
+                'generating_voice',
+                pct,
+                `Recording ${speaker} voice (${done}/${total} dialogue turns)`,
+                completedStages
+              ).catch(() => undefined);
+            }
+          : undefined,
         workDir,
       });
 

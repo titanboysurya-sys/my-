@@ -244,7 +244,8 @@ class VoiceSettingsViewModel(
         speedOverride: Double? = null,
         moodOverride: String? = null,
         fxOverride: String? = null,
-        sampleTextOverride: String? = null
+        sampleTextOverride: String? = null,
+        roleTypeOverride: String? = null
     ) {
         val current = _uiState.value
         // Tapping the currently playing voice stops playback
@@ -278,6 +279,7 @@ class VoiceSettingsViewModel(
                 speed = effectiveSpeed,
                 voiceMood = effectiveMood,
                 voiceFx = effectiveFx,
+                roleType = roleTypeOverride,
                 sampleText = effectiveSample
             )
 
@@ -295,6 +297,7 @@ class VoiceSettingsViewModel(
                     speed = effectiveSpeed,
                     voiceMood = effectiveMood,
                     voiceFx = effectiveFx,
+                    roleType = roleTypeOverride,
                     sampleText = effectiveSample
                 )
             ).onSuccess { resp ->
@@ -342,10 +345,11 @@ class VoiceSettingsViewModel(
         speed: Double,
         voiceMood: String,
         voiceFx: String,
+        roleType: String?,
         sampleText: String?
     ): File {
         val dir = File(application.cacheDir, "voice_previews").apply { mkdirs() }
-        val keyHash = "${voiceId}_${provider}_${language}_${"%.2f".format(speed)}_${voiceMood}_${voiceFx}_${sampleText.orEmpty()}".hashCode()
+        val keyHash = "${voiceId}_${provider}_${language}_${"%.2f".format(speed)}_${voiceMood}_${voiceFx}_${roleType.orEmpty()}_${sampleText.orEmpty()}".hashCode()
         val baseName = "vp_${voiceId.lowercase()}_${Integer.toHexString(keyHash)}"
         val wavFile = File(dir, "$baseName.wav")
         if (wavFile.exists()) return wavFile

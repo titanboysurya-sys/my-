@@ -70,10 +70,12 @@ import com.example.core.network.ReplaceSceneMediaRequest
 import com.example.core.network.RerenderProjectRequest
 import com.example.core.network.SceneDto
 import com.example.core.network.UpdateProjectSettingsRequest
+import com.example.core.network.VoiceCastConfigDto
 import com.example.ui.components.BrandingAndMixerSection
 import com.example.ui.components.ReplaceClipSheet
 import com.example.ui.components.SceneTimelineCard
 import com.example.ui.components.StatusPill
+import com.example.ui.components.StoryVoiceCastSection
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.components.StudioTimePickerDialog
 import com.example.ui.components.SubtitleStyleSelectorSection
@@ -83,6 +85,7 @@ import com.example.ui.components.VisualPrecisionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
 import com.example.ui.components.downloadVideoToDownloads
+import com.example.ui.components.parseVoiceCastFromMap
 import com.example.ui.components.shareVideoLink
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
@@ -112,6 +115,7 @@ fun ProjectDetailScreen(
     ) -> Unit,
     onPublishProject: (projectId: String, request: PublishProjectRequest) -> Unit,
     onPreviewVoice: (voiceId: String, provider: String, language: String, speed: Double, mood: String, fx: String) -> Unit = { _, _, _, _, _, _ -> },
+    onPreviewCastMember: (voiceId: String, provider: String, language: String, speed: Double, roleType: String, mood: String) -> Unit = { _, _, _, _, _, _ -> },
     onStopVoicePreview: () -> Unit = {},
     onOpenVoiceStudio: () -> Unit = {},
     onNotifyUser: (message: String, isError: Boolean) -> Unit,
@@ -281,7 +285,8 @@ fun ProjectDetailScreen(
         narrationVolume = editor.editNarrationVolume,
         musicVolume = editor.editMusicVolume,
         sfxVolume = editor.editSfxVolume,
-        duckingEnabled = editor.editDuckingEnabled
+        duckingEnabled = editor.editDuckingEnabled,
+        voiceCast = editor.editVoiceCast.takeIf { it.enabled && it.members.size >= 2 }
     )
 
     replacingScene?.let { activeScene ->
@@ -531,9 +536,14 @@ fun ProjectDetailScreen(
             }
 
             item {
+                val castLabel = if (editor.editVoiceCast.enabled && editor.editVoiceCast.members.size >= 2) {
+                    "Cast (${editor.editVoiceCast.members.size} Voices)"
+                } else {
+                    "Voice: ${editor.editVoiceId}"
+                }
                 CollapsibleStudioCard(
-                    title = "Voice, Subtitles & Yashora Branding",
-                    subtitle = "Voice: ${editor.editVoiceId} • Subtitles: ${editor.editSubtitlePreset.uppercase()} • Watermark & Outro",
+                    title = "Voice, Story Cast, Subtitles & Branding",
+                    subtitle = "$castLabel • Subtitles: ${editor.editSubtitlePreset.uppercase()} • Watermark & Outro",
                     icon = Icons.Rounded.Tune,
                     iconTint = PipelineCyan,
                     expanded = editor.expandCreativeStudio,
@@ -581,6 +591,28 @@ fun ProjectDetailScreen(
                         },
                         onStopPreview = onStopVoicePreview,
                         onOpenFullVoiceStudio = onOpenVoiceStudio
+                    )
+                    HorizontalDivider()
+                    StoryVoiceCastSection(
+                        voiceCast = editor.editVoiceCast,
+                        voices = voiceState.voices,
+                        onVoiceCastChange = {
+                            editor.editVoiceCast = it
+                            regenerateVoiceOnRerender = true
+                        },
+                        onPreviewMember = { vid, roleType, mood ->
+                            onPreviewCastMember(
+                                vid,
+                                editor.editVoiceProvider,
+                                project.language,
+                                editor.editVoiceSpeed,
+                                roleType,
+                                mood
+                            )
+                        },
+                        previewingVoiceId = voiceState.previewingVoiceId,
+                        playingVoiceId = voiceState.playingVoiceId,
+                        onStopPreview = onStopVoicePreview
                     )
                     HorizontalDivider()
                     SubtitleStyleSelectorSection(
@@ -777,6 +809,7 @@ private class ProjectDetailEditorState(
     editVoiceSpeed: Double,
     editVoiceMood: String,
     editVoiceFx: String,
+    editVoiceCast: VoiceCastConfigDto,
     editSubtitlesEnabled: Boolean,
     editSubtitlePreset: String,
     editSubtitlePosition: String,
@@ -822,6 +855,7 @@ private class ProjectDetailEditorState(
     var editVoiceSpeed by mutableDoubleStateOf(editVoiceSpeed)
     var editVoiceMood by mutableStateOf(editVoiceMood)
     var editVoiceFx by mutableStateOf(editVoiceFx)
+    var editVoiceCast by mutableStateOf(editVoiceCast)
     var editSubtitlesEnabled by mutableStateOf(editSubtitlesEnabled)
     var editSubtitlePreset by mutableStateOf(editSubtitlePreset)
     var editSubtitlePosition by mutableStateOf(editSubtitlePosition)
@@ -883,6 +917,7 @@ private fun buildProjectDetailEditorState(
         editVoiceSpeed = project?.voiceSpeed ?: 1.0,
         editVoiceMood = uploadMap["voice_mood"]?.toString()?.ifBlank { "auto" } ?: "auto",
         editVoiceFx = uploadMap["voice_fx"]?.toString()?.ifBlank { "studio_clean" } ?: "studio_clean",
+        editVoiceCast = parseVoiceCastFromMap(uploadMap["voice_cast"]),
         editSubtitlesEnabled = subMap["enabled"] as? Boolean ?: true,
         editSubtitlePreset = subMap["preset"]?.toString()?.ifBlank { "mrbeast" } ?: "mrbeast",
         editSubtitlePosition = subMap["position"]?.toString()?.ifBlank { "bottom_safe" } ?: "bottom_safe",

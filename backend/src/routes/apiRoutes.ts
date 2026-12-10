@@ -84,6 +84,28 @@ import {
   STUDIO_VOICE_CATALOG,
   synthesizeVoicePreview,
 } from '../services/voiceService.js';
+import { normalizeVoiceCastConfig } from '../services/multiSpeakerService.js';
+
+const voiceCastMemberSchema = z.object({
+  speaker: z.string().min(1).max(40),
+  aliases: z.array(z.string().max(32)).max(8).optional(),
+  voiceId: z.string().min(1).max(64).default('Charon'),
+  roleType: z
+    .enum(['narrator', 'male', 'female', 'child', 'elder', 'villain'])
+    .default('narrator'),
+  mood: z
+    .enum(['auto', 'energetic', 'emotional', 'suspense', 'spiritual', 'cinematic', 'casual'])
+    .default('auto'),
+  speed: z.number().min(0.8).max(1.35).default(1.0),
+  subtitleColor: z.string().max(16).optional(),
+});
+
+const voiceCastConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  pauseBetweenSpeakersMs: z.number().int().min(80).max(1200).default(320),
+  colorCodeSubtitles: z.boolean().default(false),
+  members: z.array(voiceCastMemberSchema).max(6).default([]),
+});
 
 export const apiRouter = Router();
 
@@ -530,6 +552,9 @@ apiRouter.post('/voices/preview', sensitiveRateLimiter, async (req: Authenticate
         voiceFx: z
           .enum(['studio_clean', 'warm_podcast', 'spiritual_echo', 'cinematic_deep', 'horror_eerie', 'raw'])
           .default('studio_clean'),
+        roleType: z
+          .enum(['narrator', 'male', 'female', 'child', 'elder', 'villain'])
+          .optional(),
         sampleText: z.string().max(180).optional(),
       })
       .parse(req.body || {});
@@ -542,6 +567,7 @@ apiRouter.post('/voices/preview', sensitiveRateLimiter, async (req: Authenticate
       speed: body.speed,
       voiceMood: body.voiceMood,
       voiceFx: body.voiceFx,
+      roleType: body.roleType,
       sampleText: body.sampleText,
     });
 
@@ -601,6 +627,7 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
       voiceFx: z
         .enum(['studio_clean', 'warm_podcast', 'spiritual_echo', 'cinematic_deep', 'horror_eerie', 'raw'])
         .default('studio_clean'),
+      voiceCast: voiceCastConfigSchema.nullable().optional(),
       subtitlePreset: z
         .enum(['mrbeast', 'hormozi', 'capcut_pill', 'word_pop', 'neon_glow', 'cinematic_gold', 'classic'])
         .default('mrbeast'),
@@ -765,6 +792,7 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
           subscribe_cta_enabled: body.subscribeCtaEnabled,
           voice_mood: body.voiceMood,
           voice_fx: body.voiceFx,
+          voice_cast: normalizeVoiceCastConfig(body.voiceCast),
           visual_mode: normalizeVisualMatchMode(body.visualMode),
           visual_art_style: normalizeVisualArtStyle(body.visualArtStyle),
           vision_verify: body.visionVerify,
@@ -953,6 +981,7 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
         voiceFx: z
           .enum(['studio_clean', 'warm_podcast', 'spiritual_echo', 'cinematic_deep', 'horror_eerie', 'raw'])
           .default('studio_clean'),
+        voiceCast: voiceCastConfigSchema.nullable().optional(),
         subtitlePreset: z
           .enum(['mrbeast', 'hormozi', 'capcut_pill', 'word_pop', 'neon_glow', 'cinematic_gold', 'classic'])
           .default('mrbeast'),
@@ -1094,6 +1123,7 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
             subscribe_cta_enabled: body.subscribeCtaEnabled,
             voice_mood: body.voiceMood,
             voice_fx: body.voiceFx,
+            voice_cast: normalizeVoiceCastConfig(body.voiceCast),
             visual_mode: normalizeVisualMatchMode(body.visualMode),
             visual_art_style: normalizeVisualArtStyle(body.visualArtStyle),
             vision_verify: body.visionVerify,
@@ -1368,6 +1398,7 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
         voiceFx: z
           .enum(['studio_clean', 'warm_podcast', 'spiritual_echo', 'cinematic_deep', 'horror_eerie', 'raw'])
           .optional(),
+        voiceCast: voiceCastConfigSchema.nullable().optional(),
         sceneOverrides: z
           .array(
             z.object({
@@ -1470,6 +1501,7 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
       body.subscribeCtaEnabled !== undefined ||
       body.voiceMood !== undefined ||
       body.voiceFx !== undefined ||
+      body.voiceCast !== undefined ||
       body.visualMode !== undefined ||
       body.visualArtStyle !== undefined ||
       body.visionVerify !== undefined ||
@@ -1520,6 +1552,10 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
           body.subscribeCtaEnabled ?? existingUpload.subscribe_cta_enabled ?? false,
         voice_mood: body.voiceMood ?? existingUpload.voice_mood ?? 'auto',
         voice_fx: body.voiceFx ?? existingUpload.voice_fx ?? 'studio_clean',
+        voice_cast:
+          body.voiceCast !== undefined
+            ? normalizeVoiceCastConfig(body.voiceCast)
+            : existingUpload.voice_cast ?? null,
         visual_mode:
           body.visualMode !== undefined
             ? normalizeVisualMatchMode(body.visualMode)
@@ -2820,6 +2856,8 @@ apiRouter.post('/script-studio/sessions', async (req: AuthenticatedRequest, res:
         preferredProvider: z.enum(['auto', 'groq', 'gemini']).default('auto'),
         durationSeconds: z.number().int().min(15).max(1800).default(60),
         initialScript: z.string().max(20000).optional(),
+        characterBible: z.string().max(600).optional(),
+        voiceCast: voiceCastConfigSchema.nullable().optional(),
       })
       .parse(req.body || {});
     const session = await createUserScriptStudioSession(userId, body);
@@ -2841,6 +2879,8 @@ apiRouter.put('/script-studio/sessions/:id', async (req: AuthenticatedRequest, r
         preferredProvider: z.enum(['auto', 'groq', 'gemini']).optional(),
         durationSeconds: z.number().int().min(15).max(1800).optional(),
         currentScript: z.string().max(20000).optional(),
+        characterBible: z.string().max(600).optional(),
+        voiceCast: voiceCastConfigSchema.nullable().optional(),
       })
       .parse(req.body || {});
     const session = await updateUserScriptStudioSession(userId, sessionId, body);

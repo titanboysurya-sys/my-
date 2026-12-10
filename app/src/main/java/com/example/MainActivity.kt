@@ -374,6 +374,16 @@ private fun AutoTubeStudioRoot(
                                             speedOverride = spd
                                         )
                                     },
+                                    onPreviewCastMember = { vid, prov, lang, spd, roleType, mood ->
+                                        voiceSettingsViewModel.previewVoice(
+                                            voiceId = vid,
+                                            providerOverride = prov,
+                                            languageOverride = lang,
+                                            speedOverride = spd,
+                                            moodOverride = mood,
+                                            roleTypeOverride = roleType
+                                        )
+                                    },
                                     onStopVoicePreview = voiceSettingsViewModel::stopPreview,
                                     onOpenVoiceStudio = { navController.navigate(StudioRoutes.VOICE_SETTINGS) },
                                     onOpenScriptStudio = { navController.navigate(StudioRoutes.SCRIPT_STUDIO) },
@@ -481,6 +491,9 @@ private fun AutoTubeStudioRoot(
                             composable(StudioRoutes.SCRIPT_STUDIO) {
                                 ScriptStudioScreen(
                                     uiState = scriptStudioState,
+                                    voices = voiceState.voices,
+                                    previewingVoiceId = voiceState.previewingVoiceId,
+                                    playingVoiceId = voiceState.playingVoiceId,
                                     onSelectSession = scriptStudioViewModel::selectSession,
                                     onCreateNewProject = { scriptStudioViewModel.createNewProject() },
                                     onDeleteSession = scriptStudioViewModel::deleteSession,
@@ -489,6 +502,17 @@ private fun AutoTubeStudioRoot(
                                     onSetLanguage = scriptStudioViewModel::setLanguage,
                                     onSetNiche = scriptStudioViewModel::setNiche,
                                     onSetDuration = scriptStudioViewModel::setDurationSeconds,
+                                    onSetVoiceCast = scriptStudioViewModel::setVoiceCast,
+                                    onSetCharacterBible = scriptStudioViewModel::setCharacterBible,
+                                    onPreviewCastMember = { vid, roleType, mood ->
+                                        voiceSettingsViewModel.previewVoice(
+                                            voiceId = vid,
+                                            languageOverride = scriptStudioState.selectedLanguage,
+                                            moodOverride = mood,
+                                            roleTypeOverride = roleType
+                                        )
+                                    },
+                                    onStopVoicePreview = voiceSettingsViewModel::stopPreview,
                                     onSaveManualScript = scriptStudioViewModel::saveManualScriptEdit,
                                     onSendMessage = scriptStudioViewModel::sendMessage,
                                     onUseScriptInVideo = { title, script, lang, niche, dur ->
@@ -568,6 +592,16 @@ private fun AutoTubeStudioRoot(
                                             speedOverride = spd,
                                             moodOverride = mood,
                                             fxOverride = fx
+                                        )
+                                    },
+                                    onPreviewCastMember = { vid, prov, lang, spd, roleType, mood ->
+                                        voiceSettingsViewModel.previewVoice(
+                                            voiceId = vid,
+                                            providerOverride = prov,
+                                            languageOverride = lang,
+                                            speedOverride = spd,
+                                            moodOverride = mood,
+                                            roleTypeOverride = roleType
                                         )
                                     },
                                     onStopVoicePreview = voiceSettingsViewModel::stopPreview,

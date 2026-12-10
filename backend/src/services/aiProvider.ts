@@ -16,6 +16,11 @@ import {
   sanitizeSpokenNarration,
 } from './narrationSanitizer.js';
 import {
+  buildMultiSpeakerScriptPromptInstructions,
+  parseMultiSpeakerDialogueTurns,
+  type VoiceCastConfig,
+} from './multiSpeakerService.js';
+import {
   isModelRetiredOrUnsupportedError,
   markGeminiTextModelRetired,
   markGroqModelRetired,
@@ -884,12 +889,16 @@ export async function generateScriptWithAI(
     tone?: string;
     hookStyle?: 'viral_retention' | 'story_arc' | 'standard';
     references?: ResearchReference[];
+    voiceCast?: VoiceCastConfig | null;
   }
 ): Promise<GeneratedScript> {
   const words = targetWordRangeForDuration(params.durationSeconds);
   const lang = resolveLanguageMeta(params.language);
   const hookStyle = params.hookStyle || 'viral_retention';
   const isShortForm = params.durationSeconds <= 95;
+  const hasMultiSpeakerCast = Boolean(
+    params.voiceCast?.enabled && params.voiceCast.members.length >= 2
+  );
 
   const retentionRules =
     hookStyle === 'viral_retention'
@@ -906,6 +915,15 @@ export async function generateScriptWithAI(
         ? `STORYTELLING ARC: Open right inside the tense turning point (no slow intro), build escalating stakes with vivid sensory details every 5 seconds, hit an unforgettable climax reveal, and close cleanly.`
         : `Write crisp, concrete, engaging spoken narration with zero fluff and vivid visual nouns in every line.`;
 
+  const voiceoverFormatSection =
+    hasMultiSpeakerCast && params.voiceCast
+      ? `2. Voiceover Script Section (${VOICEOVER_SCRIPT_START} ... ${VOICEOVER_SCRIPT_END}):
+   - ${buildMultiSpeakerScriptPromptInstructions(params.voiceCast)}
+   - ZERO visual cues, ZERO camera directions, ZERO SFX tags, ZERO timestamps.`
+      : `2. Voiceover Script Section (${VOICEOVER_SCRIPT_START} ... ${VOICEOVER_SCRIPT_END}):
+   - Contains ONLY the pure spoken words that the voice actor will read verbatim into the microphone in ${lang.name}.
+   - ZERO visual cues, ZERO camera directions, ZERO [brackets], ZERO (parenthetical stage directions), ZERO *actions*, ZERO SFX tags, ZERO timestamps, and ZERO speaker labels like "Narrator:".`;
+
   const systemPrompt = `You are a top 1% YouTube retention scriptwriter and visual director whose videos achieve >85% average view duration.
 CRITICAL LANGUAGE RULE: ${lang.scriptInstruction} All spoken fields (titleIdea, hook, voiceoverScript, narrationText, ending, callToAction) MUST be written in ${lang.name}. NEVER default to English if the requested language is ${lang.name}.
 
@@ -914,9 +932,7 @@ You MUST explicitly separate "Video Visual Instructions" from "Voiceover Script"
 1. Video Visual Instructions Section (${VIDEO_VISUAL_INSTRUCTIONS_START} ... ${VIDEO_VISUAL_INSTRUCTIONS_END}):
    - Contains ALL shot lists, B-roll footage ideas, camera moves (zoom/pan/cuts), SFX/music cues, timestamps, and on-screen text graphics.
    - This section is NEVER spoken aloud.
-2. Voiceover Script Section (${VOICEOVER_SCRIPT_START} ... ${VOICEOVER_SCRIPT_END}):
-   - Contains ONLY the pure spoken words that the voice actor will read verbatim into the microphone in ${lang.name}.
-   - ZERO visual cues, ZERO camera directions, ZERO [brackets], ZERO (parenthetical stage directions), ZERO *actions*, ZERO SFX tags, ZERO timestamps, and ZERO speaker labels like "Narrator:".
+${voiceoverFormatSection}
 ${retentionRules}
 Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} words. Do not fabricate facts. Return strictly valid JSON.`;
 
@@ -932,6 +948,14 @@ Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} w
     durationSeconds: params.durationSeconds,
     targetWordRange: words,
     verifiedReferences: params.references || [],
+    ...(hasMultiSpeakerCast && params.voiceCast
+      ? {
+          multiSpeakerCast: params.voiceCast.members.map((m) => ({
+            speaker: m.speaker,
+            roleType: m.roleType,
+          })),
+        }
+      : {}),
     sectionDelimiters: {
       videoVisualInstructionsStart: VIDEO_VISUAL_INSTRUCTIONS_START,
       videoVisualInstructionsEnd: VIDEO_VISUAL_INSTRUCTIONS_END,
@@ -942,8 +966,12 @@ Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} w
       titleIdea: `string (in ${lang.name})`,
       hook: `string (first 1.5 seconds ultra-punchy spoken hook ONLY, pure speech, no brackets/visual notes, in ${lang.name})`,
       videoVisualInstructions: `string (MUST begin with "${VIDEO_VISUAL_INSTRUCTIONS_START}" and end with "${VIDEO_VISUAL_INSTRUCTIONS_END}"; put ALL scene-by-scene shot cues, camera movements, B-roll ideas, SFX, and overlays ONLY here)`,
-      voiceoverScript: `string (MUST begin with "${VOICEOVER_SCRIPT_START}" and end with "${VOICEOVER_SCRIPT_END}"; 100% pure spoken words ONLY in ${lang.name}; ZERO visual instructions, ZERO brackets [], ZERO parentheses (), ZERO labels)`,
-      narrationText: `string (exact same pure spoken words as inside voiceoverScript without delimiters, in ${lang.name})`,
+      voiceoverScript: hasMultiSpeakerCast
+        ? `string (MUST begin with "${VOICEOVER_SCRIPT_START}" and end with "${VOICEOVER_SCRIPT_END}"; multi-speaker dialogue lines formatted as "SpeakerName: spoken text" in ${lang.name} separated by newlines; ZERO visual instructions)`
+        : `string (MUST begin with "${VOICEOVER_SCRIPT_START}" and end with "${VOICEOVER_SCRIPT_END}"; 100% pure spoken words ONLY in ${lang.name}; ZERO visual instructions, ZERO brackets [], ZERO parentheses (), ZERO labels)`,
+      narrationText: hasMultiSpeakerCast
+        ? `string (exact same multi-speaker dialogue lines as inside voiceoverScript without delimiters, in ${lang.name})`
+        : `string (exact same pure spoken words as inside voiceoverScript without delimiters, in ${lang.name})`,
       fullScript: `string (production sheet containing BOTH "${VIDEO_VISUAL_INSTRUCTIONS_START}\\n...\\n${VIDEO_VISUAL_INSTRUCTIONS_END}\\n\\n${VOICEOVER_SCRIPT_START}\\n...\\n${VOICEOVER_SCRIPT_END}")`,
       ending: `string (pure spoken closing line in ${lang.name})`,
       callToAction: `string (brief 4-7 word pure spoken CTA in ${lang.name})`,
@@ -975,13 +1003,24 @@ Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} w
     parsedFromNarration.videoVisualInstructions ||
     '';
 
-  const narration =
+  let narration =
     (parsedFromVoiceover.hasExplicitDelimiters && parsedFromVoiceover.voiceoverScript) ||
     (parsedFromFull.hasExplicitDelimiters && parsedFromFull.voiceoverScript) ||
     parsedFromVoiceover.voiceoverScript ||
     parsedFromNarration.voiceoverScript ||
     parsedFromFull.voiceoverScript ||
     '';
+
+  if (hasMultiSpeakerCast && params.voiceCast) {
+    const rawMultiSource =
+      (raw.narrationText || '').trim() ||
+      (raw.voiceoverScript || '').trim() ||
+      (raw.fullScript || '').trim();
+    const turns = parseMultiSpeakerDialogueTurns(rawMultiSource, params.voiceCast);
+    if (turns.length > 0) {
+      narration = turns.map((t) => `${t.member.speaker}: ${t.expressiveText}`).join('\n');
+    }
+  }
 
   const cleanHook = sanitizeSpokenNarration(raw.hook || '');
   const cleanEnding = sanitizeSpokenNarration(raw.ending || '');
@@ -991,7 +1030,9 @@ Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} w
     titleIdea: (raw.titleIdea || params.topic).trim(),
     hook: cleanHook,
     narrationText: narration,
-    fullScript: formatDelimitedScriptDocument(narration, visualInstructions),
+    fullScript: hasMultiSpeakerCast
+      ? `${VOICEOVER_SCRIPT_START}\n${narration}\n${VOICEOVER_SCRIPT_END}`
+      : formatDelimitedScriptDocument(narration, visualInstructions),
     visualInstructions,
     ending: cleanEnding,
     callToAction: sanitizeSpokenNarration(raw.callToAction || ''),

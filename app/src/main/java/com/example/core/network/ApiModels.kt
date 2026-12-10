@@ -181,6 +181,25 @@ data class VoicesCatalogResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class VoiceCastMemberDto(
+    val speaker: String = "Narrator",
+    val aliases: List<String>? = null,
+    val voiceId: String = "Charon",
+    val roleType: String = "narrator",
+    val mood: String = "auto",
+    val speed: Double = 1.0,
+    val subtitleColor: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class VoiceCastConfigDto(
+    val enabled: Boolean = false,
+    val pauseBetweenSpeakersMs: Int = 320,
+    val colorCodeSubtitles: Boolean = false,
+    val members: List<VoiceCastMemberDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
 data class VoicePreviewRequest(
     val voiceId: String,
     val provider: String = "gemini_tts",
@@ -188,6 +207,7 @@ data class VoicePreviewRequest(
     val speed: Double = 1.0,
     val voiceMood: String = "auto",
     val voiceFx: String = "studio_clean",
+    val roleType: String? = null,
     val sampleText: String? = null
 )
 
@@ -291,7 +311,8 @@ data class CreateProjectRequest(
     val narrationVolume: Double = 1.05,
     val musicVolume: Double = 0.16,
     val sfxVolume: Double = 1.0,
-    val duckingEnabled: Boolean = true
+    val duckingEnabled: Boolean = true,
+    val voiceCast: VoiceCastConfigDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -344,7 +365,8 @@ data class BulkCreateProjectsRequest(
     val narrationVolume: Double = 1.05,
     val musicVolume: Double = 0.16,
     val sfxVolume: Double = 1.0,
-    val duckingEnabled: Boolean = true
+    val duckingEnabled: Boolean = true,
+    val voiceCast: VoiceCastConfigDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -494,7 +516,8 @@ data class UpdateProjectSettingsRequest(
     val narrationVolume: Double? = null,
     val musicVolume: Double? = null,
     val sfxVolume: Double? = null,
-    val duckingEnabled: Boolean? = null
+    val duckingEnabled: Boolean? = null,
+    val voiceCast: VoiceCastConfigDto? = null
 )
 
 // --- 1-Tap Scene Clip Replacement Browser ---
@@ -766,6 +789,8 @@ data class ScriptStudioSessionDto(
     val durationSeconds: Int = 60,
     val currentScript: String = "",
     val memorySummary: String = "",
+    val characterBible: String = "",
+    val voiceCast: VoiceCastConfigDto? = null,
     val messages: List<ScriptStudioMessageDto> = emptyList(),
     val createdAt: String = "",
     val updatedAt: String = ""
@@ -788,7 +813,9 @@ data class CreateScriptStudioSessionRequest(
     val language: String = "hi",
     val preferredProvider: String = "auto",
     val durationSeconds: Int = 60,
-    val initialScript: String? = null
+    val initialScript: String? = null,
+    val characterBible: String? = null,
+    val voiceCast: VoiceCastConfigDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -798,7 +825,9 @@ data class UpdateScriptStudioSessionRequest(
     val language: String? = null,
     val preferredProvider: String? = null,
     val durationSeconds: Int? = null,
-    val currentScript: String? = null
+    val currentScript: String? = null,
+    val characterBible: String? = null,
+    val voiceCast: VoiceCastConfigDto? = null
 )
 
 @JsonClass(generateAdapter = true)

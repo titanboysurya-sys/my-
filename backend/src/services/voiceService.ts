@@ -17,6 +17,15 @@ import {
   markGeminiTtsModelRetired,
   resolveActiveGeminiTtsModels,
 } from './modelResolver.js';
+import {
+  buildRoleVocalDirectionPrompt,
+  normalizeSpeakerRole,
+  parseMultiSpeakerDialogueTurns,
+  shapeSpeakerTurnAudioToWav,
+  stitchDialogueTurnWavsWithPauses,
+  type SpeakerRoleType,
+  type VoiceCastConfig,
+} from './multiSpeakerService.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -546,6 +555,7 @@ export interface VoicePreviewRequest {
   speed: number;
   voiceMood?: VoiceMoodPreset;
   voiceFx?: VoiceFxPreset;
+  roleType?: SpeakerRoleType;
   sampleText?: string;
 }
 
@@ -568,7 +578,7 @@ const PREVIEW_CACHE_MAX = 60;
 
 /**
  * Generates a short live voice preview audio clip (in-memory, zero storage clutter)
- * so users can audition all 30 studio voices with live Mood & Studio FX before rendering.
+ * so users can audition all 30 studio voices with live Mood, Role (Child/Elder/Villain), & Studio FX before rendering.
  */
 export async function synthesizeVoicePreview(
   req: VoicePreviewRequest
@@ -578,10 +588,11 @@ export async function synthesizeVoicePreview(
   const language = (req.language || 'en').trim().toLowerCase();
   const voiceMood = normalizeVoiceMood(req.voiceMood);
   const voiceFx = normalizeVoiceFx(req.voiceFx);
+  const roleType = req.roleType ? normalizeSpeakerRole(req.roleType) : undefined;
   const sampleText = Array.from((req.sampleText || '').trim()).slice(0, 180).join('') ||
     defaultPreviewSampleText(language, profile.displayName);
 
-  const cacheKey = `${req.userId}:${req.preferredProvider}:${profile.id}:${language}:${speed.toFixed(2)}:${voiceMood}:${voiceFx}:${sampleText}`;
+  const cacheKey = `${req.userId}:${req.preferredProvider}:${profile.id}:${language}:${speed.toFixed(2)}:${voiceMood}:${voiceFx}:${roleType || 'none'}:${sampleText}`;
   const now = Date.now();
   const cached = previewCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
@@ -603,6 +614,7 @@ export async function synthesizeVoicePreview(
     speed,
     voiceMood,
     voiceFx,
+    roleType,
     workDir: '',
   };
 
@@ -614,12 +626,21 @@ export async function synthesizeVoicePreview(
           ? await generateWithElevenLabs(synthReq)
           : await generateWithGeminiTts(synthReq);
 
-      const masteredBuffer = await applyVoiceFxToAudioBuffer(audio.buffer, audio.ext, voiceFx);
+      let processedBuffer = audio.buffer;
+      let processedExt = audio.ext;
+      let processedMime = audio.mimeType;
+      if (roleType && (roleType === 'child' || roleType === 'elder' || roleType === 'villain')) {
+        processedBuffer = await shapeSpeakerTurnAudioToWav(audio.buffer, audio.ext, roleType, '');
+        processedExt = 'wav';
+        processedMime = 'audio/wav';
+      }
+
+      const masteredBuffer = await applyVoiceFxToAudioBuffer(processedBuffer, processedExt, voiceFx);
 
       const result: VoicePreviewResult = {
         voiceId: profile.id,
         providerUsed: provider,
-        mimeType: audio.mimeType,
+        mimeType: processedMime,
         audioBase64: masteredBuffer.toString('base64'),
         sampleText,
       };
@@ -650,6 +671,9 @@ export interface VoiceSynthesisRequest {
   speed: number;
   voiceMood?: VoiceMoodPreset;
   voiceFx?: VoiceFxPreset;
+  roleType?: SpeakerRoleType;
+  voiceCast?: VoiceCastConfig | null;
+  onTurnProgress?: (completedTurns: number, totalTurns: number, speaker: string) => void;
   workDir: string;
 }
 
@@ -658,15 +682,124 @@ export interface VoiceSynthesisResult {
   localAudioPath: string;
   storagePath: string;
   durationSec: number;
+  speakerCount?: number;
+  turnCount?: number;
 }
 
 /**
  * Generates narration audio via Gemini TTS or ElevenLabs with automatic fallback,
+ * supporting both single-narrator AND Multi-Speaker Story Cast (3–6 distinct speakers
+ * with per-character voice/role timbre + seamless FFmpeg turn stitching),
  * persists it to Supabase Storage `voice-audio`, and measures exact duration via ffprobe.
  */
 export async function synthesizeNarration(
   req: VoiceSynthesisRequest
 ): Promise<VoiceSynthesisResult> {
+  const providerOrder: VoiceProviderName[] =
+    req.preferredProvider === 'elevenlabs'
+      ? ['elevenlabs', 'gemini_tts']
+      : ['gemini_tts', 'elevenlabs'];
+
+  // Multi-Speaker Story Cast synthesis path (Narrator + Husband + Wife + Child + ...)
+  if (req.voiceCast?.enabled && req.voiceCast.members.length >= 2) {
+    const turns = parseMultiSpeakerDialogueTurns(req.text, req.voiceCast);
+    const uniqueSpeakers = new Set(turns.map((t) => `${t.member.speaker}:${t.member.voiceId}`));
+    if (turns.length >= 2 || (turns.length === 1 && uniqueSpeakers.size >= 1)) {
+      const turnWavs: Buffer[] = [];
+      let lastProviderUsed: VoiceProviderName = providerOrder[0];
+
+      for (let i = 0; i < turns.length; i++) {
+        const turn = turns[i];
+        const turnMood =
+          turn.member.mood && turn.member.mood !== 'auto'
+            ? turn.member.mood
+            : normalizeVoiceMood(req.voiceMood);
+        const turnSpeed = turn.member.speed || req.speed || 1.0;
+
+        const turnReq: VoiceSynthesisRequest = {
+          userId: req.userId,
+          projectId: req.projectId,
+          text: turn.expressiveText,
+          language: req.language,
+          preferredProvider: req.preferredProvider,
+          voiceId: turn.member.voiceId,
+          speed: turnSpeed,
+          voiceMood: turnMood,
+          voiceFx: normalizeVoiceFx(req.voiceFx),
+          roleType: turn.member.roleType,
+          workDir: req.workDir,
+        };
+
+        let turnAudio: { buffer: Buffer; ext: string; mimeType: string } | null = null;
+        const turnErrors: string[] = [];
+
+        for (const provider of providerOrder) {
+          try {
+            turnAudio =
+              provider === 'elevenlabs'
+                ? await generateWithElevenLabs(turnReq)
+                : await generateWithGeminiTts(turnReq);
+            lastProviderUsed = provider;
+            break;
+          } catch (err) {
+            turnErrors.push(`${provider}: ${sanitizeErrorMessage(err)}`);
+          }
+        }
+
+        if (!turnAudio) {
+          throw new Error(
+            `Multi-speaker TTS failed on turn ${i + 1} (${turn.member.speaker}): ${turnErrors.join(' | ')}`
+          );
+        }
+
+        const shapedWav = await shapeSpeakerTurnAudioToWav(
+          turnAudio.buffer,
+          turnAudio.ext,
+          turn.member.roleType,
+          req.workDir
+        );
+        turnWavs.push(shapedWav);
+        req.onTurnProgress?.(i + 1, turns.length, turn.member.speaker);
+
+        // Polite 350ms spacing on multi-turn scripts helps prevent Gemini Free Tier RPM bursts
+        if (i + 1 < turns.length && turns.length > 3 && lastProviderUsed === 'gemini_tts') {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+        }
+      }
+
+      const masterWav = await stitchDialogueTurnWavsWithPauses(
+        turnWavs,
+        req.voiceCast.pauseBetweenSpeakersMs || 320,
+        req.workDir
+      );
+      const localAudioPath = resolveConfinedPath(req.workDir, 'narration.wav');
+      await fs.writeFile(localAudioPath, masterWav);
+
+      const durationSec = await probeAudioDurationSeconds(localAudioPath);
+      const storagePath = `${req.userId}/${req.projectId}/narration.wav`;
+      const { error: uploadError } = await uploadToStorageWithAutoBucket({
+        bucket: 'voice-audio',
+        storagePath,
+        data: masterWav,
+        contentType: 'audio/wav',
+        upsert: true,
+      });
+
+      if (uploadError) {
+        throw new Error(`Failed to persist multi-speaker narration audio: ${uploadError.message}`);
+      }
+
+      return {
+        providerUsed: lastProviderUsed,
+        localAudioPath,
+        storagePath,
+        durationSec,
+        speakerCount: uniqueSpeakers.size,
+        turnCount: turns.length,
+      };
+    }
+  }
+
   const expressiveText = prepareExpressiveTtsText(req.text);
   const parsed = parseDelimitedScriptSections(req.text);
   const cleanText = expressiveText || parsed.voiceoverScript || sanitizeSpokenNarration(req.text);
@@ -679,11 +812,6 @@ export async function synthesizeNarration(
     voiceMood: normalizeVoiceMood(req.voiceMood),
     voiceFx: normalizeVoiceFx(req.voiceFx),
   };
-
-  const providerOrder: VoiceProviderName[] =
-    req.preferredProvider === 'elevenlabs'
-      ? ['elevenlabs', 'gemini_tts']
-      : ['gemini_tts', 'elevenlabs'];
 
   const errors: string[] = [];
 
@@ -716,6 +844,8 @@ export async function synthesizeNarration(
         localAudioPath,
         storagePath,
         durationSec,
+        speakerCount: 1,
+        turnCount: 1,
       };
     } catch (err) {
       errors.push(`${provider}: ${sanitizeErrorMessage(err)}`);
@@ -952,7 +1082,9 @@ async function generateWithGeminiTts(
     return { buffer: pacedWav, ext: 'wav', mimeType: 'audio/wav' };
   }
 
-  const styledText = buildGeminiTtsStylePrompt(voiceMood, pureSpokenText);
+  const styledText = req.roleType
+    ? buildRoleVocalDirectionPrompt(req.roleType, voiceMood, pureSpokenText)
+    : buildGeminiTtsStylePrompt(voiceMood, pureSpokenText);
 
   const requestBody = JSON.stringify({
     contents: [

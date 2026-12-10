@@ -11,12 +11,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -37,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,6 +52,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.network.ScriptStudioMessageDto
 import com.example.core.network.ScriptStudioSessionDto
+import com.example.core.network.VoiceCastConfigDto
+import com.example.ui.components.StoryVoiceCastSection
+import com.example.ui.components.StudioVoiceOption
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.StudioAmber
@@ -72,10 +79,19 @@ internal fun ScriptStudioSettingsPanel(
     selectedLanguage: String,
     selectedNiche: String,
     selectedDurationSeconds: Int,
+    voiceCast: VoiceCastConfigDto,
+    characterBible: String,
+    voices: List<StudioVoiceOption>,
+    previewingVoiceId: String?,
+    playingVoiceId: String?,
     onSetProvider: (String) -> Unit,
     onSetLanguage: (String) -> Unit,
     onSetNiche: (String) -> Unit,
     onSetDuration: (Int) -> Unit,
+    onSetVoiceCast: (VoiceCastConfigDto) -> Unit,
+    onSetCharacterBible: (String) -> Unit,
+    onPreviewCastMember: (voiceId: String, roleType: String, mood: String) -> Unit,
+    onStopVoicePreview: () -> Unit,
     onOpenApiKeys: () -> Unit
 ) {
     Card(
@@ -85,7 +101,11 @@ internal fun ScriptStudioSettingsPanel(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -93,7 +113,7 @@ internal fun ScriptStudioSettingsPanel(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("AI Model & Script Settings", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text("AI Model & Series Cast Lock", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 OutlinedButton(
                     onClick = onOpenApiKeys,
                     modifier = Modifier.testTag("script_studio_open_api_keys_button")
@@ -152,6 +172,31 @@ internal fun ScriptStudioSettingsPanel(
                     )
                 }
             }
+
+            HorizontalDivider()
+
+            StoryVoiceCastSection(
+                voiceCast = voiceCast,
+                voices = voices,
+                onVoiceCastChange = onSetVoiceCast,
+                onPreviewMember = onPreviewCastMember,
+                previewingVoiceId = previewingVoiceId,
+                playingVoiceId = playingVoiceId,
+                onStopPreview = onStopVoicePreview,
+                seriesLockBadge = true
+            )
+
+            OutlinedTextField(
+                value = characterBible,
+                onValueChange = onSetCharacterBible,
+                label = { Text("Series Character Visual Bible (Optional)") },
+                placeholder = { Text("e.g., Husband: 32yo Indian man in blue kurta; Wife: red saree; Child: 7yo boy in yellow tee") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("script_studio_character_bible_input")
+            )
         }
     }
 }
@@ -375,8 +420,10 @@ internal fun ScriptProjectsHistorySheet(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val castSuffix = session.voiceCast?.takeIf { it.enabled && it.members.size >= 2 }
+                                        ?.let { " • ${it.members.size} Voices Locked" } ?: ""
                                     Text(
-                                        text = "${session.niche} • ${session.language.uppercase()} • ${session.messages.size} messages",
+                                        text = "${session.niche} • ${session.language.uppercase()} • ${session.messages.size} msgs$castSuffix",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = StudioEmerald
                                     )

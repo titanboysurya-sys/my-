@@ -7,7 +7,9 @@ import com.example.core.network.CreateScriptStudioSessionRequest
 import com.example.core.network.ScriptStudioSessionDto
 import com.example.core.network.SendScriptStudioMessageRequest
 import com.example.core.network.UpdateScriptStudioSessionRequest
+import com.example.core.network.VoiceCastConfigDto
 import com.example.data.StudioRepository
+import com.example.ui.components.defaultFamilyStoryCast
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,7 +21,9 @@ data class ScriptDraftTransfer(
     val script: String,
     val language: String,
     val niche: String,
-    val durationSeconds: Int
+    val durationSeconds: Int,
+    val voiceCast: VoiceCastConfigDto? = null,
+    val characterBible: String? = null
 )
 
 data class ScriptStudioUiState(
@@ -30,6 +34,8 @@ data class ScriptStudioUiState(
     val selectedLanguage: String = "hi",
     val selectedNiche: String = "Facts",
     val selectedDurationSeconds: Int = 60,
+    val voiceCast: VoiceCastConfigDto = defaultFamilyStoryCast(enabled = false),
+    val characterBible: String = "",
     val isLoadingSessions: Boolean = false,
     val isSending: Boolean = false,
     val lastProviderUsed: String? = null,
@@ -67,7 +73,9 @@ class ScriptStudioViewModel(
                         selectedProvider = active?.preferredProvider ?: state.selectedProvider,
                         selectedLanguage = active?.language ?: state.selectedLanguage,
                         selectedNiche = active?.niche ?: state.selectedNiche,
-                        selectedDurationSeconds = active?.durationSeconds ?: state.selectedDurationSeconds
+                        selectedDurationSeconds = active?.durationSeconds ?: state.selectedDurationSeconds,
+                        voiceCast = active?.voiceCast ?: state.voiceCast,
+                        characterBible = active?.characterBible ?: state.characterBible
                     )
                 }
             }
@@ -109,6 +117,8 @@ class ScriptStudioViewModel(
                 selectedLanguage = target.language,
                 selectedNiche = target.niche,
                 selectedDurationSeconds = target.durationSeconds,
+                voiceCast = target.voiceCast ?: defaultFamilyStoryCast(enabled = false),
+                characterBible = target.characterBible,
                 errorMessage = null,
                 statusMessage = null
             )
@@ -129,7 +139,9 @@ class ScriptStudioViewModel(
             language = language ?: current.selectedLanguage,
             preferredProvider = current.selectedProvider,
             durationSeconds = durationSeconds ?: current.selectedDurationSeconds,
-            initialScript = initialScript?.trim()?.takeIf { it.isNotBlank() }
+            initialScript = initialScript?.trim()?.takeIf { it.isNotBlank() },
+            characterBible = current.characterBible.trim().takeIf { it.isNotBlank() },
+            voiceCast = current.voiceCast.takeIf { it.enabled && it.members.size >= 2 }
         )
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingSessions = true, errorMessage = null) }
@@ -143,6 +155,8 @@ class ScriptStudioViewModel(
                             selectedLanguage = created.language,
                             selectedNiche = created.niche,
                             selectedDurationSeconds = created.durationSeconds,
+                            voiceCast = created.voiceCast ?: it.voiceCast,
+                            characterBible = created.characterBible,
                             draftPrompt = "",
                             statusMessage = "New script project started — AI memory ready."
                         )
@@ -230,6 +244,29 @@ class ScriptStudioViewModel(
         }
     }
 
+    fun setVoiceCast(cast: VoiceCastConfigDto) {
+        _uiState.update { it.copy(voiceCast = cast) }
+        val activeId = _uiState.value.activeSessionId ?: return
+        viewModelScope.launch {
+            repository.updateScriptStudioSession(
+                activeId,
+                UpdateScriptStudioSessionRequest(voiceCast = cast)
+            )
+        }
+    }
+
+    fun setCharacterBible(bible: String) {
+        val trimmed = bible.take(1200)
+        _uiState.update { it.copy(characterBible = trimmed) }
+        val activeId = _uiState.value.activeSessionId ?: return
+        viewModelScope.launch {
+            repository.updateScriptStudioSession(
+                activeId,
+                UpdateScriptStudioSessionRequest(characterBible = trimmed)
+            )
+        }
+    }
+
     fun saveManualScriptEdit(title: String, script: String) {
         val activeId = _uiState.value.activeSessionId ?: return
         viewModelScope.launch {
@@ -265,13 +302,16 @@ class ScriptStudioViewModel(
             // Ensure an active persistent project exists before sending the turn
             var targetSessionId = state.activeSessionId
             if (targetSessionId == null) {
+                val latestState = _uiState.value
                 val createdRes = repository.createScriptStudioSession(
                     CreateScriptStudioSessionRequest(
                         title = messageText.take(64),
-                        niche = state.selectedNiche,
-                        language = state.selectedLanguage,
-                        preferredProvider = state.selectedProvider,
-                        durationSeconds = state.selectedDurationSeconds
+                        niche = latestState.selectedNiche,
+                        language = latestState.selectedLanguage,
+                        preferredProvider = latestState.selectedProvider,
+                        durationSeconds = latestState.selectedDurationSeconds,
+                        characterBible = latestState.characterBible.trim().takeIf { it.isNotBlank() },
+                        voiceCast = latestState.voiceCast.takeIf { it.enabled && it.members.size >= 2 }
                     )
                 )
                 val created = createdRes.getOrNull()
@@ -330,12 +370,20 @@ class ScriptStudioViewModel(
     ) {
         val trimmed = script.trim()
         if (trimmed.isBlank()) return
+        val current = _uiState.value
+        val activeCast = (current.activeSession?.voiceCast ?: current.voiceCast)
+            .takeIf { it.enabled && it.members.size >= 2 }
+        val activeBible = (current.activeSession?.characterBible ?: current.characterBible)
+            .trim()
+            .takeIf { it.isNotBlank() }
         _pendingScriptTransfer.value = ScriptDraftTransfer(
             title = title.trim(),
             script = trimmed,
             language = language,
             niche = niche,
-            durationSeconds = durationSeconds
+            durationSeconds = durationSeconds,
+            voiceCast = activeCast,
+            characterBible = activeBible
         )
     }
 

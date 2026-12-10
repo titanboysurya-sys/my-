@@ -1,0 +1,541 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.core.network.VoiceCastConfigDto
+import com.example.core.network.VoiceCastMemberDto
+import com.example.ui.theme.PipelineCyan
+import com.example.ui.theme.StudioAmber
+import com.example.ui.theme.StudioEmerald
+
+private val SPEAKER_ROLE_OPTIONS = listOf(
+    "narrator" to "Narrator",
+    "male" to "Male",
+    "female" to "Female",
+    "child" to "Child",
+    "elder" to "Elder",
+    "villain" to "Villain"
+)
+
+private val PAUSE_GAP_OPTIONS = listOf(
+    200 to "Snappy",
+    320 to "Natural",
+    500 to "Dramatic"
+)
+
+fun defaultFamilyStoryCast(enabled: Boolean = true): VoiceCastConfigDto = VoiceCastConfigDto(
+    enabled = enabled,
+    pauseBetweenSpeakersMs = 320,
+    colorCodeSubtitles = false,
+    members = listOf(
+        VoiceCastMemberDto(
+            speaker = "Narrator",
+            aliases = listOf("Storyteller", "कथावाचक"),
+            voiceId = "Charon",
+            roleType = "narrator",
+            mood = "cinematic_story"
+        ),
+        VoiceCastMemberDto(
+            speaker = "Husband",
+            aliases = listOf("Pati", "पति", "Man", "Papa"),
+            voiceId = "Puck",
+            roleType = "male",
+            mood = "auto"
+        ),
+        VoiceCastMemberDto(
+            speaker = "Wife",
+            aliases = listOf("Patni", "पत्नी", "Woman", "Maa"),
+            voiceId = "Aoede",
+            roleType = "female",
+            mood = "warm_emotional"
+        ),
+        VoiceCastMemberDto(
+            speaker = "Child",
+            aliases = listOf("Kid", "Baccha", "बच्चा", "Beta", "Beti"),
+            voiceId = "Leda",
+            roleType = "child",
+            mood = "cheerful_upbeat"
+        )
+    )
+)
+
+fun defaultHorrorSuspenseCast(enabled: Boolean = true): VoiceCastConfigDto = VoiceCastConfigDto(
+    enabled = enabled,
+    pauseBetweenSpeakersMs = 420,
+    colorCodeSubtitles = false,
+    members = listOf(
+        VoiceCastMemberDto(
+            speaker = "Narrator",
+            aliases = listOf("Storyteller", "कथावाचक"),
+            voiceId = "Enceladus",
+            roleType = "narrator",
+            mood = "horror_whisper"
+        ),
+        VoiceCastMemberDto(
+            speaker = "Lead",
+            aliases = listOf("Girl", "Woman", "Wife"),
+            voiceId = "Kore",
+            roleType = "female",
+            mood = "dramatic_intense"
+        ),
+        VoiceCastMemberDto(
+            speaker = "Shadow",
+            aliases = listOf("Ghost", "Villain", "Bhoot"),
+            voiceId = "Alnilam",
+            roleType = "villain",
+            mood = "horror_whisper"
+        )
+    )
+)
+
+fun defaultKidsMoralCast(enabled: Boolean = true): VoiceCastConfigDto = VoiceCastConfigDto(
+    enabled = enabled,
+    pauseBetweenSpeakersMs = 300,
+    colorCodeSubtitles = false,
+    members = listOf(
+        VoiceCastMemberDto(
+            speaker = "Narrator",
+            aliases = listOf("Storyteller"),
+            voiceId = "Achird",
+            roleType = "narrator",
+            mood = "cheerful_upbeat"
+        ),
+        VoiceCastMemberDto(
+            speaker = "Child",
+            aliases = listOf("Kid", "Baccha", "Chintu"),
+            voiceId = "Leda",
+            roleType = "child",
+            mood = "cheerful_upbeat"
+        ),
+        VoiceCastMemberDto(
+            speaker = "Mother",
+            aliases = listOf("Maa", "Mom", "Wife"),
+            voiceId = "Vindemiatrix",
+            roleType = "female",
+            mood = "warm_emotional"
+        ),
+        VoiceCastMemberDto(
+            speaker = "Dada",
+            aliases = listOf("Grandpa", "Elder", "Baba"),
+            voiceId = "Rasalgethi",
+            roleType = "elder",
+            mood = "calm_authoritative"
+        )
+    )
+)
+
+@Suppress("UNCHECKED_CAST")
+fun parseVoiceCastFromMap(raw: Any?): VoiceCastConfigDto {
+    val map = raw as? Map<String, Any?> ?: return defaultFamilyStoryCast(enabled = false)
+    val enabled = map["enabled"] as? Boolean ?: false
+    val pauseMs = (map["pauseBetweenSpeakersMs"] as? Number)?.toInt()?.coerceIn(100, 1200) ?: 320
+    val colorCode = map["colorCodeSubtitles"] as? Boolean ?: false
+    val rawMembers = (map["members"] as? List<*>) ?: emptyList<Any?>()
+    val parsedMembers = rawMembers.mapNotNull { item ->
+        val m = item as? Map<String, Any?> ?: return@mapNotNull null
+        val speaker = m["speaker"]?.toString()?.trim().orEmpty()
+        if (speaker.isBlank()) return@mapNotNull null
+        val aliases = (m["aliases"] as? List<*>)?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
+        VoiceCastMemberDto(
+            speaker = speaker,
+            aliases = aliases?.takeIf { it.isNotEmpty() },
+            voiceId = m["voiceId"]?.toString()?.ifBlank { "Charon" } ?: "Charon",
+            roleType = m["roleType"]?.toString()?.ifBlank { "narrator" } ?: "narrator",
+            mood = m["mood"]?.toString()?.ifBlank { "auto" } ?: "auto",
+            speed = (m["speed"] as? Number)?.toDouble()?.coerceIn(0.75, 1.35) ?: 1.0,
+            subtitleColor = m["subtitleColor"]?.toString()?.takeIf { it.isNotBlank() }
+        )
+    }.take(6)
+
+    return if (parsedMembers.size >= 2) {
+        VoiceCastConfigDto(
+            enabled = enabled,
+            pauseBetweenSpeakersMs = pauseMs,
+            colorCodeSubtitles = colorCode,
+            members = parsedMembers
+        )
+    } else {
+        defaultFamilyStoryCast(enabled = enabled)
+    }
+}
+
+private fun recommendedVoiceForRole(roleType: String): String = when (roleType.lowercase()) {
+    "female" -> "Aoede"
+    "child" -> "Leda"
+    "male" -> "Puck"
+    "elder" -> "Rasalgethi"
+    "villain" -> "Alnilam"
+    else -> "Charon"
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun StoryVoiceCastSection(
+    voiceCast: VoiceCastConfigDto,
+    voices: List<StudioVoiceOption>,
+    onVoiceCastChange: (VoiceCastConfigDto) -> Unit,
+    onPreviewMember: ((voiceId: String, roleType: String, mood: String) -> Unit)? = null,
+    previewingVoiceId: String? = null,
+    playingVoiceId: String? = null,
+    onStopPreview: (() -> Unit)? = null,
+    seriesLockBadge: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val activeMembers = if (voiceCast.members.isEmpty()) defaultFamilyStoryCast(enabled = false).members else voiceCast.members
+    val availableVoices = if (voices.isEmpty()) STUDIO_VOICE_OPTIONS else voices
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("story_voice_cast_section"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Groups,
+                    contentDescription = null,
+                    tint = PipelineCyan,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column {
+                    Text(
+                        text = "Multi-Speaker Story Cast (3-6 Voices)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (seriesLockBadge) {
+                            "Lock Narrator, Husband, Wife & Child voices across Part 1, 2, 3..."
+                        } else {
+                            "Separate distinct voices for Narrator + characters in one video"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Switch(
+                checked = voiceCast.enabled,
+                onCheckedChange = { checked ->
+                    val nextMembers = if (voiceCast.members.size >= 2) {
+                        voiceCast.members
+                    } else {
+                        defaultFamilyStoryCast(enabled = checked).members
+                    }
+                    onVoiceCastChange(voiceCast.copy(enabled = checked, members = nextMembers))
+                },
+                modifier = Modifier.testTag("voice_cast_enabled_switch")
+            )
+        }
+
+        if (voiceCast.enabled) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = StudioEmerald.copy(alpha = 0.1f),
+                border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = StudioEmerald,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Series Voice Lock ON (${activeMembers.size} voices) • Format: Narrator: ... / Husband: ... / Wife: ... / Child: ... (labels auto-hidden from subtitles)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioEmerald
+                    )
+                }
+            }
+
+            Text("1-Tap Story Cast Templates", style = MaterialTheme.typography.labelMedium)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = activeMembers.size == 4 && activeMembers.any { it.speaker.equals("Husband", ignoreCase = true) },
+                    onClick = { onVoiceCastChange(defaultFamilyStoryCast(enabled = true)) },
+                    label = { Text("Family Story (4)") },
+                    modifier = Modifier.testTag("cast_preset_family")
+                )
+                FilterChip(
+                    selected = activeMembers.size == 3 && activeMembers.any { it.roleType == "villain" },
+                    onClick = { onVoiceCastChange(defaultHorrorSuspenseCast(enabled = true)) },
+                    label = { Text("Horror Cast (3)") },
+                    modifier = Modifier.testTag("cast_preset_horror")
+                )
+                FilterChip(
+                    selected = activeMembers.any { it.roleType == "elder" },
+                    onClick = { onVoiceCastChange(defaultKidsMoralCast(enabled = true)) },
+                    label = { Text("Kids Moral (4)") },
+                    modifier = Modifier.testTag("cast_preset_kids")
+                )
+            }
+
+            Text("Pause Between Speakers", style = MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PAUSE_GAP_OPTIONS.forEach { (ms, label) ->
+                    FilterChip(
+                        selected = voiceCast.pauseBetweenSpeakersMs == ms,
+                        onClick = { onVoiceCastChange(voiceCast.copy(pauseBetweenSpeakersMs = ms)) },
+                        label = { Text("$label (${ms}ms)") }
+                    )
+                }
+            }
+
+            activeMembers.forEachIndexed { index, member ->
+                StoryCastMemberRow(
+                    index = index,
+                    member = member,
+                    canDelete = activeMembers.size > 2,
+                    voices = availableVoices,
+                    isPreviewing = previewingVoiceId.equals(member.voiceId, ignoreCase = true),
+                    isPlaying = playingVoiceId.equals(member.voiceId, ignoreCase = true),
+                    onUpdate = { updated ->
+                        val next = activeMembers.toMutableList()
+                        next[index] = updated
+                        onVoiceCastChange(voiceCast.copy(members = next))
+                    },
+                    onDelete = {
+                        val next = activeMembers.filterIndexed { i, _ -> i != index }
+                        onVoiceCastChange(voiceCast.copy(members = next))
+                    },
+                    onPreview = if (onPreviewMember != null) {
+                        {
+                            if (playingVoiceId.equals(member.voiceId, ignoreCase = true)) {
+                                onStopPreview?.invoke()
+                            } else {
+                                onPreviewMember(member.voiceId, member.roleType, member.mood)
+                            }
+                        }
+                    } else null
+                )
+            }
+
+            if (activeMembers.size < 6) {
+                OutlinedButton(
+                    onClick = {
+                        val nextNum = activeMembers.size + 1
+                        val defaultRole = when (nextNum) {
+                            3 -> "female"
+                            4 -> "child"
+                            5 -> "elder"
+                            else -> "male"
+                        }
+                        val defaultName = when (defaultRole) {
+                            "female" -> "Wife"
+                            "child" -> "Child"
+                            "elder" -> "Dada"
+                            else -> "Character $nextNum"
+                        }
+                        val nextMembers = activeMembers + VoiceCastMemberDto(
+                            speaker = defaultName,
+                            voiceId = recommendedVoiceForRole(defaultRole),
+                            roleType = defaultRole,
+                            mood = "auto"
+                        )
+                        onVoiceCastChange(voiceCast.copy(members = nextMembers))
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_voice_cast_member_button")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add Character Voice (${activeMembers.size}/6)")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StoryCastMemberRow(
+    index: Int,
+    member: VoiceCastMemberDto,
+    canDelete: Boolean,
+    voices: List<StudioVoiceOption>,
+    isPreviewing: Boolean,
+    isPlaying: Boolean,
+    onUpdate: (VoiceCastMemberDto) -> Unit,
+    onDelete: () -> Unit,
+    onPreview: (() -> Unit)?
+) {
+    val prioritizedVoices = remember(voices, member.roleType) {
+        val wantFemale = member.roleType.equals("female", ignoreCase = true) ||
+            member.roleType.equals("child", ignoreCase = true)
+        val preferred = voices.filter { v ->
+            if (wantFemale) v.gender.equals("female", ignoreCase = true)
+            else v.gender.equals("male", ignoreCase = true)
+        }
+        val others = voices.filterNot { preferred.contains(it) }
+        (preferred.take(8) + others.take(6)).distinctBy { it.id }
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("voice_cast_member_card_$index")
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = member.speaker,
+                    onValueChange = { raw ->
+                        onUpdate(member.copy(speaker = raw.replace(":", "").take(28)))
+                    },
+                    label = { Text("Speaker ${index + 1} Name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("voice_cast_speaker_input_$index")
+                )
+                if (onPreview != null) {
+                    FilledTonalIconButton(
+                        onClick = onPreview,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("voice_cast_preview_button_$index")
+                    ) {
+                        when {
+                            isPreviewing -> CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            isPlaying -> Icon(
+                                imageVector = Icons.Rounded.Stop,
+                                contentDescription = "Stop preview for ${member.speaker}"
+                            )
+                            else -> Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Preview ${member.speaker} voice"
+                            )
+                        }
+                    }
+                }
+                if (canDelete) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("voice_cast_delete_button_$index")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Remove ${member.speaker}",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                SPEAKER_ROLE_OPTIONS.forEach { (roleId, roleLabel) ->
+                    FilterChip(
+                        selected = member.roleType.equals(roleId, ignoreCase = true),
+                        onClick = {
+                            val suggestedVoice = recommendedVoiceForRole(roleId)
+                            onUpdate(member.copy(roleType = roleId, voiceId = suggestedVoice))
+                        },
+                        label = { Text(roleLabel) }
+                    )
+                }
+            }
+
+            val roleHint = when (member.roleType.lowercase()) {
+                "child" -> "Child timbre pitch-shaping active (+bright kid tone)"
+                "elder" -> "Warm elder voice depth active"
+                "villain" -> "Deep dramatic villain resonance active"
+                else -> "Locked voice: ${member.voiceId}"
+            }
+            Text(
+                text = roleHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (member.roleType == "child" || member.roleType == "elder" || member.roleType == "villain") {
+                    StudioAmber
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(prioritizedVoices, key = { "${index}_${it.id}" }) { voice ->
+                    FilterChip(
+                        selected = member.voiceId.equals(voice.id, ignoreCase = true),
+                        onClick = { onUpdate(member.copy(voiceId = voice.id)) },
+                        label = { Text("${voice.displayName} (${voice.badge.first()})") }
+                    )
+                }
+            }
+        }
+    }
+}

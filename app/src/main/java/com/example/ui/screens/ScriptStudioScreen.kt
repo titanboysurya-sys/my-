@@ -59,7 +59,11 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.network.VoiceCastConfigDto
+import com.example.ui.components.STUDIO_VOICE_OPTIONS
 import com.example.ui.components.StudioBannerMessage
+import com.example.ui.components.StudioVoiceOption
+import com.example.ui.components.defaultFamilyStoryCast
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.StudioAmber
@@ -67,7 +71,7 @@ import com.example.ui.theme.StudioEmerald
 import com.example.ui.viewmodel.ScriptStudioUiState
 
 private val QUICK_FOLLOW_UP_PROMPTS = listOf(
-    "Continue Next Part" to "Write the next part / continuation from exactly where this script ended, keeping the same characters and suspense.",
+    "Continue Next Part" to "Write the next part / continuation from exactly where this script ended, keeping the exact same characters, speaker labels, and suspense.",
     "More Viral Hook" to "Rewrite the opening hook to be 10x more scroll-stopping while keeping the rest of the story intact.",
     "Add Emotion & Cues" to "Enhance the current script with natural emojis (😂😱🔥) and vocal cues like [whispering], [sigh], [laughs], [short pause] where they fit naturally.",
     "Shorter (45s)" to "Tighten this script into a punchy 45-second YouTube Short / Reel without losing the twist.",
@@ -76,6 +80,7 @@ private val QUICK_FOLLOW_UP_PROMPTS = listOf(
 )
 
 private val STARTER_SCRIPT_IDEAS = listOf(
+    "Family Story (4 Voices)" to "Ek 60 second ki emotional Hindi family kahani likho Part 1 ke roop mein jisme Narrator, Husband, Wife aur Child ki alag-alag baatcheet ho — main aage Part 2 aur Part 3 bhi banaunga",
     "Horror Reel (Hindi)" to "Ek 60 second ki gripping Hindi horror reel script likho ek purane mandir ke raaz par, jisme suspense aur [whispering] cues hon 😱",
     "Viral Facts Short" to "Write a 60 second viral Hindi facts reel about 3 mind-blowing secrets of the deep ocean 🔥",
     "Motivational Story" to "Ek emotional 60 second Hindi motivational kahani likho jo ek middle-class student ke comeback par ho",
@@ -85,6 +90,9 @@ private val STARTER_SCRIPT_IDEAS = listOf(
 @Composable
 fun ScriptStudioScreen(
     uiState: ScriptStudioUiState,
+    voices: List<StudioVoiceOption> = STUDIO_VOICE_OPTIONS,
+    previewingVoiceId: String? = null,
+    playingVoiceId: String? = null,
     onSelectSession: (String) -> Unit,
     onCreateNewProject: () -> Unit,
     onDeleteSession: (String) -> Unit,
@@ -93,6 +101,10 @@ fun ScriptStudioScreen(
     onSetLanguage: (String) -> Unit,
     onSetNiche: (String) -> Unit,
     onSetDuration: (Int) -> Unit,
+    onSetVoiceCast: (VoiceCastConfigDto) -> Unit = {},
+    onSetCharacterBible: (String) -> Unit = {},
+    onPreviewCastMember: (voiceId: String, roleType: String, mood: String) -> Unit = { _, _, _ -> },
+    onStopVoicePreview: () -> Unit = {},
     onSaveManualScript: (title: String, script: String) -> Unit,
     onSendMessage: (overrideText: String?) -> Unit,
     onUseScriptInVideo: (title: String, script: String, language: String, niche: String, durationSeconds: Int) -> Unit,
@@ -170,11 +182,15 @@ fun ScriptStudioScreen(
                                 tint = StudioEmerald,
                                 modifier = Modifier.size(14.dp)
                             )
+                            val lockedCastCount = if (uiState.voiceCast.enabled && uiState.voiceCast.members.size >= 2) {
+                                uiState.voiceCast.members.size
+                            } else 0
+                            val castTag = if (lockedCastCount > 0) " • $lockedCastCount Voices Locked" else ""
                             Text(
                                 text = if (active != null) {
-                                    "Memory Active (${active.messages.size} msgs) • ${uiState.selectedProvider.uppercase()}"
+                                    "Memory Active (${active.messages.size} msgs) • ${uiState.selectedProvider.uppercase()}$castTag"
                                 } else {
-                                    "Groq & Gemini Script Writer with Project Memory"
+                                    "Groq & Gemini Script Writer$castTag"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = StudioEmerald,
@@ -254,10 +270,19 @@ fun ScriptStudioScreen(
                     selectedLanguage = uiState.selectedLanguage,
                     selectedNiche = uiState.selectedNiche,
                     selectedDurationSeconds = uiState.selectedDurationSeconds,
+                    voiceCast = uiState.voiceCast,
+                    characterBible = uiState.characterBible,
+                    voices = voices,
+                    previewingVoiceId = previewingVoiceId,
+                    playingVoiceId = playingVoiceId,
                     onSetProvider = onSetProvider,
                     onSetLanguage = onSetLanguage,
                     onSetNiche = onSetNiche,
                     onSetDuration = onSetDuration,
+                    onSetVoiceCast = onSetVoiceCast,
+                    onSetCharacterBible = onSetCharacterBible,
+                    onPreviewCastMember = onPreviewCastMember,
+                    onStopVoicePreview = onStopVoicePreview,
                     onOpenApiKeys = onOpenApiKeys
                 )
             }
@@ -396,7 +421,13 @@ fun ScriptStudioScreen(
                             Text("Try a Starter Prompt:", style = MaterialTheme.typography.labelLarge)
                             STARTER_SCRIPT_IDEAS.forEach { (label, promptText) ->
                                 OutlinedButton(
-                                    onClick = { onSendMessage(promptText) },
+                                    onClick = {
+                                        if (label.contains("4 Voices")) {
+                                            onSetVoiceCast(defaultFamilyStoryCast(enabled = true))
+                                            onSetNiche("Stories")
+                                        }
+                                        onSendMessage(promptText)
+                                    },
                                     enabled = !uiState.isSending,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {

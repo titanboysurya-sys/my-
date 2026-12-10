@@ -8,6 +8,12 @@ import {
   type LLMProviderName,
 } from './aiProvider.js';
 import { prepareExpressiveTtsText } from './narrationSanitizer.js';
+import {
+  buildMultiSpeakerScriptPromptInstructions,
+  normalizeVoiceCastConfig,
+  parseMultiSpeakerDialogueTurns,
+  type VoiceCastConfig,
+} from './multiSpeakerService.js';
 
 export type ScriptStudioProviderChoice = 'auto' | 'groq' | 'gemini';
 
@@ -29,6 +35,8 @@ export interface ScriptStudioSession {
   durationSeconds: number;
   currentScript: string;
   memorySummary: string;
+  characterBible?: string;
+  voiceCast?: VoiceCastConfig | null;
   messages: ScriptStudioMessage[];
   createdAt: string;
   updatedAt: string;
@@ -120,6 +128,11 @@ export function normalizeScriptStudioSessions(raw: unknown): ScriptStudioSession
         typeof obj.memorySummary === 'string'
           ? obj.memorySummary.slice(0, MAX_MEMORY_CHARS)
           : '',
+      characterBible:
+        typeof obj.characterBible === 'string'
+          ? obj.characterBible.trim().slice(0, 600)
+          : '',
+      voiceCast: normalizeVoiceCastConfig(obj.voiceCast),
       messages,
       createdAt,
       updatedAt,
@@ -139,13 +152,21 @@ export function buildScriptStudioPrompts(
   const { min: minWords, max: maxWords } = targetWordRangeForDuration(session.durationSeconds);
   const idealWords = Math.round((minWords + maxWords) / 2);
 
+  const hasMultiSpeakerCast = Boolean(
+    session.voiceCast?.enabled && session.voiceCast.members.length >= 2
+  );
+  const multiSpeakerRule =
+    hasMultiSpeakerCast && session.voiceCast
+      ? buildMultiSpeakerScriptPromptInstructions(session.voiceCast)
+      : '4. When writing the voiceover `script`, output PURE spoken narration ready for Gemini TTS / ElevenLabs voiceover (NO [Visual: ...], NO (camera zoom), NO timestamps, NO "Narrator:" labels).';
+
   const systemPrompt = [
     'You are Yashora AI Script Studio — a world-class viral YouTube Shorts, Instagram Reels, and faceless video scriptwriter with persistent project memory.',
     'CRITICAL MEMORY RULES:',
     '1. ALWAYS maintain full continuity with the project memory summary, current working script draft, and prior conversation history. Never forget characters, plot points, style preferences, tone, or previous episodes/parts.',
     '2. When the user asks to tweak/improve/shorten/lengthen/translate the script, modify the existing current working script thoughtfully instead of discarding their story.',
     '3. When the user asks for "Part 2", "continue", "aage likho", or next scene, continue seamlessly from where the previous part ended while remembering all established characters and facts.',
-    '4. When writing the voiceover `script`, output PURE spoken narration ready for Gemini TTS / ElevenLabs voiceover (NO [Visual: ...], NO (camera zoom), NO timestamps, NO "Narrator:" labels).',
+    multiSpeakerRule,
     '5. Expressive emojis (😂, 😱, 🔥, 😢) and inline vocal performance tags ([laughs], [sigh], [whispering], [gasp], [short pause]) ARE encouraged when they fit the emotion, because Yashora TTS renders them with realistic human expression while keeping subtitles clean.',
     `6. Write the script in ${langMeta.name} (${langMeta.scriptInstruction}) unless the user explicitly asks for another language in their message.`,
     '7. Reply in the same language the user used to chat with you (e.g., Hindi/Hinglish if they message in Hindi/Hinglish, English if English).',
@@ -174,6 +195,16 @@ export function buildScriptStudioPrompts(
     `- Niche: ${session.niche}`,
     `- Preferred Script Language: ${langMeta.name}`,
     `- Target Duration: ${session.durationSeconds}s (~${idealWords} words; range ${minWords}-${maxWords} words unless user requests different length)`,
+    ...(session.characterBible?.trim()
+      ? [`- Locked Character Visual Bible: ${session.characterBible.trim()}`]
+      : []),
+    ...(hasMultiSpeakerCast && session.voiceCast
+      ? [
+          `- Locked Series Voice Cast (${session.voiceCast.members.length} speakers): ${session.voiceCast.members
+            .map((m) => `${m.speaker} (${m.roleType}, voice=${m.voiceId})`)
+            .join(', ')}`,
+        ]
+      : []),
     '',
     `PERSISTENT PROJECT MEMORY:`,
     session.memorySummary.trim() || '(New project — establish clear continuity notes after this turn.)',
@@ -222,9 +253,18 @@ export async function runScriptStudioTurn(
   });
 
   const rawScript = typeof raw?.script === 'string' ? raw.script.trim() : '';
-  const expressiveScript = rawScript
-    ? prepareExpressiveTtsText(rawScript) || rawScript
-    : session.currentScript;
+  let expressiveScript = session.currentScript;
+  if (rawScript) {
+    if (session.voiceCast?.enabled && session.voiceCast.members.length >= 2) {
+      const parsedTurns = parseMultiSpeakerDialogueTurns(rawScript, session.voiceCast);
+      expressiveScript =
+        parsedTurns.length > 0
+          ? parsedTurns.map((t) => `${t.member.speaker}: ${t.expressiveText}`).join('\n')
+          : rawScript;
+    } else {
+      expressiveScript = prepareExpressiveTtsText(rawScript) || rawScript;
+    }
+  }
 
   const replyText =
     typeof raw?.reply === 'string' && raw.reply.trim()
@@ -336,6 +376,8 @@ export async function createUserScriptStudioSession(
     preferredProvider?: ScriptStudioProviderChoice;
     durationSeconds?: number;
     initialScript?: string;
+    characterBible?: string;
+    voiceCast?: VoiceCastConfig | null;
   }
 ): Promise<ScriptStudioSession> {
   const existing = await listUserScriptStudioSessions(userId);
@@ -349,6 +391,8 @@ export async function createUserScriptStudioSession(
     durationSeconds: Math.max(15, Math.min(1800, Number(input.durationSeconds || 60) || 60)),
     currentScript: (input.initialScript || '').trim().slice(0, MAX_SCRIPT_CHARS),
     memorySummary: '',
+    characterBible: (input.characterBible || '').trim().slice(0, 600),
+    voiceCast: normalizeVoiceCastConfig(input.voiceCast),
     messages: [],
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -367,6 +411,8 @@ export async function updateUserScriptStudioSession(
     preferredProvider?: ScriptStudioProviderChoice;
     durationSeconds?: number;
     currentScript?: string;
+    characterBible?: string;
+    voiceCast?: VoiceCastConfig | null;
   }
 ): Promise<ScriptStudioSession> {
   const existing = await listUserScriptStudioSessions(userId);
@@ -392,6 +438,14 @@ export async function updateUserScriptStudioSession(
       patch.currentScript !== undefined
         ? patch.currentScript.slice(0, MAX_SCRIPT_CHARS)
         : current.currentScript,
+    characterBible:
+      patch.characterBible !== undefined
+        ? patch.characterBible.trim().slice(0, 600)
+        : current.characterBible,
+    voiceCast:
+      patch.voiceCast !== undefined
+        ? normalizeVoiceCastConfig(patch.voiceCast)
+        : current.voiceCast,
     updatedAt: new Date().toISOString(),
   };
   const nextList = [...existing];

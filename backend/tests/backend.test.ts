@@ -76,6 +76,17 @@ import {
   normalizeVisualArtStyle,
   normalizeVisualMatchMode,
 } from '../src/services/geminiVisualService.js';
+import {
+  buildMultiSpeakerScriptPromptInstructions,
+  buildRoleAudioFilter,
+  buildRoleVocalDirectionPrompt,
+  defaultFamilyStoryVoiceCast,
+  normalizeVoiceCastConfig,
+  parseMultiSpeakerDialogueTurns,
+  shapeSpeakerTurnAudioToWav,
+  stitchDialogueTurnWavsWithPauses,
+  stripMultiSpeakerLabelsForSubtitles,
+} from '../src/services/multiSpeakerService.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -2554,6 +2565,136 @@ test('Subtitle Studio 2.0 (CapCut Pill-Box, 1-Word Pop, Hinglish 1-to-1 translit
     await fs.rm(workDir, { recursive: true, force: true });
   }
 });
+
+test('Multi-Speaker Story Cast (3-6 voices: Narrator, Husband, Wife, Child) + Series Voice Lock works end-to-end', async () => {
+  // 1. Default 4-voice family cast and normalization
+  const rawCast = { ...defaultFamilyStoryVoiceCast(), enabled: true };
+  const cast = normalizeVoiceCastConfig(rawCast);
+  assert.ok(cast && cast.enabled);
+  assert.equal(cast.members.length, 4);
+  assert.deepEqual(
+    cast.members.map((m) => m.roleType),
+    ['narrator', 'male', 'female', 'child']
+  );
+
+  // 2. Dialogue parser maps English & Hindi aliases, strips [Visual:] directives, converts (emotion), merges same-speaker turns
+  const multiSpeakerScript = [
+    '[Visual: Rainy evening outside an Indian home]',
+    'Narrator: Ek baarish ki shaam thi aur ghar mein ajeeb si khamoshi thi.',
+    'Narrator: Tabhi darwaze par tez dastak hui.',
+    'पति: Suno, bahar koi khada hai — darwaza kholne se pehle dekh lo.',
+    'Wife (whispering): Mujhe darr lag raha hai, raat ke barah baj rahe hain!',
+    'बच्चा: Papa! Maine khidki se dekha, bahar ek chhota sa puppy hai!',
+  ].join('\n');
+
+  const turns = parseMultiSpeakerDialogueTurns(multiSpeakerScript, cast);
+  assert.equal(turns.length, 4, 'Consecutive Narrator lines should merge into 1 turn, yielding 4 distinct speaker turns');
+  assert.equal(turns[0].member.roleType, 'narrator');
+  assert.equal(turns[0].member.voiceId, 'Charon');
+  assert.ok(turns[0].expressiveText.includes('baaris') || turns[0].expressiveText.includes('baarish'));
+  assert.ok(!turns[0].expressiveText.includes('[Visual:'), 'Visual directives must never enter spoken turns');
+
+  assert.equal(turns[1].member.roleType, 'male');
+  assert.equal(turns[1].member.voiceId, 'Puck');
+  assert.equal(turns[2].member.roleType, 'female');
+  assert.equal(turns[2].member.voiceId, 'Aoede');
+  assert.ok(turns[2].expressiveText.includes('[whispering]'), 'Inline (whispering) cue should convert to [whispering]');
+  assert.equal(turns[3].member.roleType, 'child');
+  assert.equal(turns[3].member.voiceId, 'Leda');
+
+  // 3. Label stripping keeps burned-in subtitles & Whisper clean of speaker prefixes
+  const cleanSubtitles = stripMultiSpeakerLabelsForSubtitles(multiSpeakerScript);
+  assert.ok(!cleanSubtitles.includes('Narrator:'));
+  assert.ok(!cleanSubtitles.includes('पति:'));
+  assert.ok(!cleanSubtitles.includes('Wife (whispering):'));
+  assert.ok(!cleanSubtitles.includes('बच्चा:'));
+  assert.ok(!cleanSubtitles.includes('[Visual:'));
+  assert.ok(cleanSubtitles.includes('puppy hai'));
+
+  // 4. Role vocal direction & FFmpeg timbre shaping filters
+  const childPrompt = buildRoleVocalDirectionPrompt('child', 'energetic', 'Papa dekho!');
+  assert.ok(/child|kid/i.test(childPrompt), 'Child vocal direction should guide youthful delivery');
+  const childFilter = buildRoleAudioFilter('child');
+  assert.ok(childFilter && childFilter.includes('asetrate=24000*1.15') && childFilter.includes('atempo=0.87'));
+  const elderFilter = buildRoleAudioFilter('elder');
+  assert.ok(elderFilter && elderFilter.includes('asetrate=24000*0.95'));
+  const villainFilter = buildRoleAudioFilter('villain');
+  assert.ok(villainFilter && villainFilter.includes('asetrate=24000*0.91'));
+
+  // 5. Real FFmpeg smoke test: shape 2 turns (narrator + child) and stitch with 320ms pause gap
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'autotube_multicast_'));
+  try {
+    const rawTurn1Path = path.join(tmpDir, 't1.wav');
+    const rawTurn2Path = path.join(tmpDir, 't2.wav');
+    await execFileAsync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=1', '-ac', '1', '-ar', '24000', rawTurn1Path,
+    ]);
+    await execFileAsync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-ac', '1', '-ar', '24000', rawTurn2Path,
+    ]);
+    const shaped1 = await shapeSpeakerTurnAudioToWav(await fs.readFile(rawTurn1Path), 'wav', 'narrator', 'studio_clean');
+    const shaped2 = await shapeSpeakerTurnAudioToWav(await fs.readFile(rawTurn2Path), 'wav', 'child', 'studio_clean');
+    const stitched = await stitchDialogueTurnWavsWithPauses([shaped1, shaped2], 320, tmpDir);
+
+    assert.equal(stitched.subarray(0, 4).toString('ascii'), 'RIFF');
+    assert.equal(stitched.subarray(8, 12).toString('ascii'), 'WAVE');
+    const durationSec = (stitched.length - 44) / (24000 * 2);
+    assert.ok(
+      durationSec >= 2.15 && durationSec <= 2.55,
+      `Expected ~2.32s stitched WAV (1s + 0.32s pause + 1s), got ${durationSec.toFixed(2)}s`
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+
+  // 6. AI Script Studio Series Voice Lock + Character Bible continuity across Part 1 -> Part 2
+  const promptInstructions = buildMultiSpeakerScriptPromptInstructions(cast);
+  assert.ok(promptInstructions.includes('Narrator:') || promptInstructions.includes('"Narrator"'));
+  assert.ok(promptInstructions.includes('Husband') && promptInstructions.includes('Wife') && promptInstructions.includes('Child'));
+
+  const seriesSession: ScriptStudioSession = {
+    id: 'series-family-01',
+    title: 'Barish Ki Kahani',
+    niche: 'Stories',
+    language: 'hi',
+    preferredProvider: 'groq',
+    durationSeconds: 60,
+    currentScript: '',
+    memorySummary: '',
+    characterBible: 'Husband: 32yo Indian man in blue kurta; Wife: red saree; Child: 7yo boy in yellow tee',
+    voiceCast: cast,
+    messages: [],
+    createdAt: '2026-12-10T00:00:00.000Z',
+    updatedAt: '2026-12-10T00:00:00.000Z',
+  };
+
+  const builtPrompts = buildScriptStudioPrompts(seriesSession, 'Part 1 likho');
+  assert.ok(builtPrompts.systemPrompt.includes('MULTI-SPEAKER'), 'System prompt must enforce locked multi-speaker cast');
+  assert.ok(builtPrompts.userPrompt.includes('blue kurta'), 'User prompt must include Series Character Visual Bible');
+
+  const mockAi: AIProviderClient = {
+    name: 'groq',
+    async generateJson<T>(): Promise<T> {
+      return {
+        reply: 'Part 1 taiyaar hai 4 locked voices ke saath!',
+        script: 'Narrator: Shaam ko barish shuru hui.\nHusband: Darwaza band kar do.\nWife: Dekho bahar kaun hai!\nChild: Papa, woh toh hamara puppy hai!',
+        title: 'Barish Ki Kahani',
+        memorySummary: 'Family found a lost puppy on a rainy evening. Locked 4-speaker cast active.',
+      } as T;
+    },
+  };
+
+  const turnRes = await runScriptStudioTurn(mockAi, seriesSession, 'Part 1 likho');
+  assert.ok(turnRes.updatedSession.currentScript.includes('Narrator:'), 'Multi-speaker labels must be preserved in Script Studio');
+  assert.ok(turnRes.updatedSession.currentScript.includes('Husband:'));
+  assert.ok(turnRes.updatedSession.currentScript.includes('Child:'));
+
+  const restoredSessions = normalizeScriptStudioSessions([turnRes.updatedSession]);
+  assert.equal(restoredSessions[0].voiceCast?.enabled, true);
+  assert.equal(restoredSessions[0].voiceCast?.members.length, 4);
+  assert.ok(restoredSessions[0].characterBible?.includes('blue kurta'));
+});
+
 
 
 

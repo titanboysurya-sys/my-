@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Psychology
@@ -63,6 +64,7 @@ import com.example.core.network.VoiceCastConfigDto
 import com.example.ui.components.STUDIO_VOICE_OPTIONS
 import com.example.ui.components.StudioBannerMessage
 import com.example.ui.components.StudioVoiceOption
+import com.example.ui.components.countSpokenScriptWords
 import com.example.ui.components.defaultFamilyStoryCast
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
@@ -103,7 +105,7 @@ fun ScriptStudioScreen(
     onSetDuration: (Int) -> Unit,
     onSetVoiceCast: (VoiceCastConfigDto) -> Unit = {},
     onSetCharacterBible: (String) -> Unit = {},
-    onPreviewCastMember: (voiceId: String, roleType: String, mood: String) -> Unit = { _, _, _ -> },
+    onPreviewCastMember: (voiceId: String, roleType: String, mood: String, speed: Double) -> Unit = { _, _, _, _ -> },
     onStopVoicePreview: () -> Unit = {},
     onSaveManualScript: (title: String, script: String) -> Unit,
     onSendMessage: (overrideText: String?) -> Unit,
@@ -231,6 +233,18 @@ fun ScriptStudioScreen(
                             modifier = Modifier.testTag("script_studio_new_project_chip")
                         )
                     }
+                    item {
+                        val isCastOn = uiState.voiceCast.enabled && uiState.voiceCast.members.size >= 2
+                        FilterChip(
+                            selected = isCastOn || showSettingsPanel,
+                            onClick = { showSettingsPanel = !showSettingsPanel },
+                            leadingIcon = { Icon(Icons.Rounded.Groups, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = {
+                                Text(if (isCastOn) "Cast: ${uiState.voiceCast.members.size} Voices" else "Multi-Voice Cast")
+                            },
+                            modifier = Modifier.testTag("script_studio_voice_cast_chip")
+                        )
+                    }
                     items(uiState.sessions.take(10), key = { it.id }) { session ->
                         FilterChip(
                             selected = session.id == uiState.activeSessionId,
@@ -290,7 +304,7 @@ fun ScriptStudioScreen(
 
         // Latest Working Script Quick Action Bar
         if (active != null && active.currentScript.isNotBlank()) {
-            val words = active.currentScript.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+            val words = remember(active.currentScript) { countSpokenScriptWords(active.currentScript) }
             Card(
                 shape = MaterialTheme.shapes.small,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),

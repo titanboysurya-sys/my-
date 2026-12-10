@@ -15,6 +15,7 @@ import com.example.core.network.ScriptStudioSessionDto
 import com.example.core.network.SendScriptStudioMessageRequest
 import com.example.core.network.SendScriptStudioMessageResponse
 import com.example.core.network.UpdateScriptStudioSessionRequest
+import com.example.core.network.VoiceCastConfigDto
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.example.core.network.CreateProjectRequest
@@ -95,9 +96,13 @@ class StudioRepository(
         if (session == null) flowOf(emptyList()) else database.youTubeChannelDao().observeChannels(session.userId)
     }
 
-    private val scriptMessagesAdapter = Moshi.Builder().build().adapter<List<ScriptStudioMessageDto>>(
+    private val moshi = Moshi.Builder().build()
+
+    private val scriptMessagesAdapter = moshi.adapter<List<ScriptStudioMessageDto>>(
         Types.newParameterizedType(List::class.java, ScriptStudioMessageDto::class.java)
     )
+
+    private val voiceCastAdapter = moshi.adapter(VoiceCastConfigDto::class.java)
 
     val notificationsFlow: Flow<List<CachedNotificationEntity>> = authSession.flatMapLatest { session ->
         if (session == null) flowOf(emptyList()) else database.notificationDao().observeNotifications(session.userId)
@@ -872,6 +877,8 @@ class StudioRepository(
         durationSeconds = durationSeconds,
         currentScript = currentScript,
         memorySummary = memorySummary,
+        characterBible = characterBible,
+        voiceCastJson = voiceCast?.let { runCatching { voiceCastAdapter.toJson(it) }.getOrNull() },
         messagesJson = runCatching { scriptMessagesAdapter.toJson(messages) }.getOrDefault("[]"),
         createdAt = createdAt,
         updatedAt = updatedAt
@@ -886,6 +893,8 @@ class StudioRepository(
         durationSeconds = durationSeconds,
         currentScript = currentScript,
         memorySummary = memorySummary,
+        characterBible = characterBible,
+        voiceCast = voiceCastJson?.let { runCatching { voiceCastAdapter.fromJson(it) }.getOrNull() },
         messages = runCatching { scriptMessagesAdapter.fromJson(messagesJson) }.getOrNull().orEmpty(),
         createdAt = createdAt,
         updatedAt = updatedAt
@@ -900,6 +909,8 @@ class StudioRepository(
             trimmed.contains("<head>", ignoreCase = true)
         ) {
             return when (statusCode) {
+                404 ->
+                    "Cloud endpoint not found (HTTP 404). Redeploy the latest backend on Render or check Backend URL in Settings."
                 502, 503, 504 ->
                     "Cloud server is restarting or temporarily busy (HTTP $statusCode). Wait 15 seconds and tap Refresh."
                 else -> "Cloud server returned an unexpected response (HTTP $statusCode). Please retry."
@@ -929,7 +940,7 @@ class StudioRepository(
                 val friendly = when (e.code()) {
                     401 -> parsed ?: "Session expired or unauthorized. Please sign in again."
                     403 -> parsed ?: "Access denied or provider permission error."
-                    404 -> parsed ?: "Resource not found on backend."
+                    404 -> parsed ?: "Cloud endpoint not found (HTTP 404). Redeploy your Render backend server with the latest code."
                     422 -> parsed ?: "Validation failed — check your input or API key."
                     429 -> "Rate limit reached. Please retry in a moment."
                     502, 503, 504 ->

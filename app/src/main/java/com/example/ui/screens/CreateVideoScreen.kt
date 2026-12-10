@@ -53,9 +53,13 @@ import com.example.ui.components.VideoWatermarkQuickToggleRow
 import com.example.ui.components.ViralProductionControlsSection
 import com.example.ui.components.VisualPrecisionControlsSection
 import com.example.ui.components.VoiceSelectorSection
+import com.example.ui.components.buildAutoCastFromDetectedSpeakers
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
+import com.example.ui.components.countSpokenScriptWords
 import com.example.ui.components.defaultCountryForLanguage
 import com.example.ui.components.defaultFamilyStoryCast
+import com.example.ui.components.deserializeVoiceCastFromJson
+import com.example.ui.components.serializeVoiceCastToJson
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.viewmodel.ScriptDraftTransfer
 import com.example.ui.viewmodel.StudioUiState
@@ -148,7 +152,18 @@ fun CreateVideoScreen(
     var outroBrandingText by rememberSaveable { mutableStateOf("Made by Yashora Reel Generator") }
     var subscribeCtaEnabled by rememberSaveable { mutableStateOf(false) }
     var characterBible by rememberSaveable { mutableStateOf("") }
-    var voiceCast by remember { mutableStateOf(defaultFamilyStoryCast(enabled = false)) }
+    var voiceCastJson by rememberSaveable {
+        mutableStateOf(serializeVoiceCastToJson(defaultFamilyStoryCast(enabled = false)))
+    }
+    var voiceCast by remember {
+        mutableStateOf(
+            deserializeVoiceCastFromJson(voiceCastJson) ?: defaultFamilyStoryCast(enabled = false)
+        )
+    }
+    val updateVoiceCast: (com.example.core.network.VoiceCastConfigDto) -> Unit = { updated ->
+        voiceCast = updated
+        voiceCastJson = serializeVoiceCastToJson(updated)
+    }
     LaunchedEffect(settings.watermarkEnabled) {
         watermarkEnabled = settings.watermarkEnabled
         outroBrandingEnabled = settings.watermarkEnabled
@@ -169,7 +184,7 @@ fun CreateVideoScreen(
         }
         selectedDuration = transfer.durationSeconds.coerceIn(15, 1800)
         if (transfer.voiceCast != null && transfer.voiceCast.enabled && transfer.voiceCast.members.size >= 2) {
-            voiceCast = transfer.voiceCast
+            updateVoiceCast(transfer.voiceCast)
         }
         if (!transfer.characterBible.isNullOrBlank()) {
             characterBible = transfer.characterBible
@@ -315,7 +330,11 @@ fun CreateVideoScreen(
                 onFillBulkFromResearch = {
                     bulkTopicsText = uiState.topicSuggestions.take(7).joinToString("\n") { it.topic }
                 },
-                onOpenScriptStudio = onOpenScriptStudio
+                onOpenScriptStudio = onOpenScriptStudio,
+                voiceCastEnabled = voiceCast.enabled,
+                onAutoEnableVoiceCastFromScript = { detectedSpeakers ->
+                    updateVoiceCast(buildAutoCastFromDetectedSpeakers(detectedSpeakers))
+                }
             )
         }
 
@@ -383,9 +402,9 @@ fun CreateVideoScreen(
                 StoryVoiceCastSection(
                     voiceCast = voiceCast,
                     voices = voiceState.voices,
-                    onVoiceCastChange = { voiceCast = it },
-                    onPreviewMember = { vid, roleType, mood ->
-                        onPreviewCastMember(vid, voiceState.selectedProvider, selectedLanguage, voiceState.voiceSpeed, roleType, mood)
+                    onVoiceCastChange = updateVoiceCast,
+                    onPreviewMember = { vid, roleType, mood, spd ->
+                        onPreviewCastMember(vid, voiceState.selectedProvider, selectedLanguage, spd, roleType, mood)
                     },
                     previewingVoiceId = voiceState.previewingVoiceId,
                     playingVoiceId = voiceState.playingVoiceId,
@@ -631,7 +650,7 @@ fun CreateVideoScreen(
                         customScriptError = true
                         return@Button
                     }
-                    val customWords = trimmedCustom.split(Regex("\\s+")).count { it.isNotBlank() }
+                    val customWords = countSpokenScriptWords(trimmedCustom)
                     val effectiveDuration = if (scriptMode == "custom" && customWords >= 6) {
                         (customWords / 2.35).toInt().coerceIn(10, 1800)
                     } else {

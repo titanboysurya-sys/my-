@@ -14,7 +14,7 @@ import androidx.room.RoomDatabase
         CachedNotificationEntity::class,
         CachedScriptSessionEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AutoTubeDatabase : RoomDatabase() {

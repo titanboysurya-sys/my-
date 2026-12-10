@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SmartDisplay
@@ -30,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,12 +42,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.core.database.CachedYouTubeChannelEntity
 import com.example.core.network.TopicSuggestionDto
+import com.example.ui.components.countSpokenScriptWords
+import com.example.ui.components.detectDialogueSpeakersInScript
 import com.example.ui.components.format24hTo12hDisplay
 import com.example.ui.components.formatHourMinute24
 import com.example.ui.components.formatIsoToLocalDisplay
 import com.example.ui.components.formatLocalDateSummary
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.StudioAmber
+import com.example.ui.theme.StudioEmerald
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -70,10 +75,15 @@ internal fun CreateScriptSourceCard(
     onTopicTypeChange: (String) -> Unit,
     onResearchClick: (count: Int) -> Unit,
     onFillBulkFromResearch: () -> Unit,
-    onOpenScriptStudio: () -> Unit = {}
+    onOpenScriptStudio: () -> Unit = {},
+    voiceCastEnabled: Boolean = false,
+    onAutoEnableVoiceCastFromScript: (List<String>) -> Unit = {}
 ) {
     val customWordCount = remember(customScript) {
-        customScript.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+        countSpokenScriptWords(customScript)
+    }
+    val detectedSpeakers = remember(customScript) {
+        detectDialogueSpeakersInScript(customScript)
     }
     val estimatedCustomSec = remember(customWordCount) {
         if (customWordCount == 0) 0 else (customWordCount / 2.35).toInt().coerceIn(10, 1800)
@@ -236,6 +246,35 @@ internal fun CreateScriptSourceCard(
                         .fillMaxWidth()
                         .testTag("create_custom_script_input")
                 )
+                if (detectedSpeakers.size >= 2 && !voiceCastEnabled) {
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = StudioEmerald.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onAutoEnableVoiceCastFromScript(detectedSpeakers) }
+                            .testTag("auto_enable_detected_cast_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Groups,
+                                contentDescription = null,
+                                tint = StudioEmerald,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Detected ${detectedSpeakers.size} speakers (${detectedSpeakers.take(4).joinToString(", ")}) — Tap to assign separate character voices",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = StudioEmerald
+                            )
+                        }
+                    }
+                }
             } else {
                 OutlinedTextField(
                     value = topic,
@@ -413,7 +452,7 @@ internal fun CreateFormatDurationCard(
             }
             Text("Target Video Length", style = MaterialTheme.typography.titleMedium)
             if (scriptMode == "custom") {
-                val customWords = customScript.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+                val customWords = remember(customScript) { countSpokenScriptWords(customScript) }
                 val estSec = if (customWords >= 6) (customWords / 2.35).toInt().coerceIn(10, 1800) else selectedDuration
                 Text(
                     text = "Auto-matched to your custom script (~${estSec}s spoken duration)",

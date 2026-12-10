@@ -90,7 +90,7 @@ internal fun ScriptStudioSettingsPanel(
     onSetDuration: (Int) -> Unit,
     onSetVoiceCast: (VoiceCastConfigDto) -> Unit,
     onSetCharacterBible: (String) -> Unit,
-    onPreviewCastMember: (voiceId: String, roleType: String, mood: String) -> Unit,
+    onPreviewCastMember: (voiceId: String, roleType: String, mood: String, speed: Double) -> Unit,
     onStopVoicePreview: () -> Unit,
     onOpenApiKeys: () -> Unit
 ) {

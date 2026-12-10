@@ -84,6 +84,7 @@ import com.example.ui.components.ViralProductionControlsSection
 import com.example.ui.components.VisualPrecisionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
+import com.example.ui.components.countSpokenScriptWords
 import com.example.ui.components.downloadVideoToDownloads
 import com.example.ui.components.parseVoiceCastFromMap
 import com.example.ui.components.shareVideoLink
@@ -600,12 +601,12 @@ fun ProjectDetailScreen(
                             editor.editVoiceCast = it
                             regenerateVoiceOnRerender = true
                         },
-                        onPreviewMember = { vid, roleType, mood ->
+                        onPreviewMember = { vid, roleType, mood, spd ->
                             onPreviewCastMember(
                                 vid,
                                 editor.editVoiceProvider,
                                 project.language,
-                                editor.editVoiceSpeed,
+                                spd,
                                 roleType,
                                 mood
                             )
@@ -750,10 +751,10 @@ fun ProjectDetailScreen(
             }
 
             item {
-                val wordCount = editor.scriptText.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+                val wordCount = remember(editor.scriptText) { countSpokenScriptWords(editor.scriptText) }
                 CollapsibleStudioCard(
                     title = "Script Editor (v${latestScript?.version ?: 1})",
-                    subtitle = "$wordCount words • Tap to view or edit narration",
+                    subtitle = "$wordCount spoken words • Tap to view or edit narration",
                     icon = Icons.Rounded.Description,
                     iconTint = StudioEmerald,
                     expanded = editor.expandScriptEditor,

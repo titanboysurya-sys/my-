@@ -1,7 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -35,6 +38,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,6 +48,7 @@ import com.example.core.network.VoiceCastMemberDto
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioEmerald
+import com.squareup.moshi.Moshi
 
 private val SPEAKER_ROLE_OPTIONS = listOf(
     "narrator" to "Narrator",
@@ -58,6 +64,161 @@ private val PAUSE_GAP_OPTIONS = listOf(
     320 to "Natural",
     500 to "Dramatic"
 )
+
+private val CAST_MEMBER_SPEED_OPTIONS = listOf(
+    0.9 to "0.9x",
+    1.0 to "1.0x",
+    1.15 to "1.15x"
+)
+
+private val CAST_MEMBER_MOOD_OPTIONS = listOf(
+    "auto" to "Auto",
+    "emotional" to "Emotional",
+    "suspense" to "Suspense",
+    "energetic" to "Energetic",
+    "cinematic" to "Cinematic"
+)
+
+private val NON_SPEAKER_DIRECTIVES = setOf(
+    "scene", "visual", "visual cue", "visual description", "visual prompt",
+    "b-roll", "broll", "camera", "shot", "footage", "clip", "sfx",
+    "sound", "sound effect", "music", "bgm", "audio cue", "transition",
+    "overlay", "text on screen", "note", "direction", "stage direction",
+    "keyword", "prompt", "title", "hook", "cta"
+)
+
+private val SPEAKER_LINE_REGEX = Regex(
+    """^\s*(?:[-*•]\s*)?(?:\*\*|__)?([^\n:：()\[\]]{1,30}?)(?:\s*\(([^)\n]{1,36})\))?(?:\*\*|__)?\s*[:：]\s*(.+)$"""
+)
+
+private val SCRIPT_WORD_SPLIT_REGEX = Regex("""\s+""")
+
+private val voiceCastMoshi by lazy { Moshi.Builder().build() }
+private val voiceCastJsonAdapter by lazy { voiceCastMoshi.adapter(VoiceCastConfigDto::class.java) }
+
+fun serializeVoiceCastToJson(cast: VoiceCastConfigDto): String =
+    runCatching { voiceCastJsonAdapter.toJson(cast) }.getOrDefault("")
+
+fun deserializeVoiceCastFromJson(json: String?): VoiceCastConfigDto? =
+    json?.takeIf { it.isNotBlank() }?.let {
+        runCatching { voiceCastJsonAdapter.fromJson(it) }.getOrNull()
+    }
+
+/**
+ * Counts purely spoken words across both single-voice and multi-speaker scripts,
+ * ignoring <<<VIDEO_VISUAL_INSTRUCTIONS>>> blocks, stage [cues], and Speaker: prefixes.
+ */
+fun countSpokenScriptWords(rawScript: String): Int {
+    if (rawScript.isBlank()) return 0
+    val withoutVisualBlocks = rawScript
+        .replace("\r\n", "\n")
+        .replace(Regex("""<<<\s*VIDEO_VISUAL_INSTRUCTIONS_START\s*>>>[\s\S]*?(?:<<<\s*VIDEO_VISUAL_INSTRUCTIONS_END\s*>>>|(?=<<<\s*VOICEOVER_SCRIPT_START\s*>>>)|$)""", RegexOption.IGNORE_CASE), "\n")
+        .replace(Regex("""<<<\s*(?:VOICEOVER_SCRIPT|VIDEO_VISUAL_INSTRUCTIONS)_(?:START|END)\s*>>>""", RegexOption.IGNORE_CASE), "\n")
+        .replace(Regex("""\[[^\]\n]{1,200}\]"""), " ")
+
+    var words = 0
+    for (rawLine in withoutVisualBlocks.lineSequence()) {
+        var line = rawLine.trim()
+        if (line.isBlank()) continue
+        val match = SPEAKER_LINE_REGEX.matchEntire(line)
+        if (match != null) {
+            val label = match.groupValues[1].trim().lowercase()
+            if (NON_SPEAKER_DIRECTIVES.contains(label) || Regex("""^scene\s*\d+$""").matches(label)) {
+                continue
+            }
+            line = match.groupValues[3].trim()
+        }
+        line = line.replace(Regex("""\([^)\n]{1,60}\)"""), " ").trim()
+        if (line.isNotBlank()) {
+            words += line.split(SCRIPT_WORD_SPLIT_REGEX).count { it.isNotBlank() }
+        }
+    }
+    return words
+}
+
+/**
+ * Detects unique character speaker labels (e.g. Narrator, Husband, Wife, Child) in a pasted
+ * script so the UI can offer 1-tap Multi-Speaker Story Cast activation.
+ */
+fun detectDialogueSpeakersInScript(rawScript: String): List<String> {
+    if (rawScript.isBlank()) return emptyList()
+    val speakers = linkedMapOf<String, String>()
+    for (rawLine in rawScript.replace("\r\n", "\n").lineSequence()) {
+        val trimmed = rawLine.trim()
+        if (trimmed.isBlank()) continue
+        val match = SPEAKER_LINE_REGEX.matchEntire(trimmed) ?: continue
+        val rawLabel = match.groupValues[1].trim()
+        val lower = rawLabel.lowercase()
+        if (rawLabel.length > 28 ||
+            NON_SPEAKER_DIRECTIVES.contains(lower) ||
+            Regex("""^(?:scene\s*\d+|\d{1,2})$""").matches(lower)
+        ) {
+            continue
+        }
+        if (!speakers.containsKey(lower)) {
+            speakers[lower] = rawLabel
+        }
+    }
+    return if (speakers.size >= 2) speakers.values.take(6).toList() else emptyList()
+}
+
+private fun inferRoleForSpeakerLabel(label: String): String {
+    val clean = label.trim().lowercase()
+    return when {
+        listOf("narrator", "storyteller", "kathavachak", "कथावाचक", "सूत्रधार", "vo", "host")
+            .any { clean.contains(it) } -> "narrator"
+        listOf("child", "kid", "baccha", "bacha", "बच्चा", "बच्ची", "beta", "बेटा", "beti", "बेटी", "boy", "girl", "son", "daughter")
+            .any { clean.contains(it) } -> "child"
+        listOf("wife", "patni", "पत्नी", "mother", "maa", "माँ", "mom", "woman", "female", "lady", "mahila", "महिला", "औरत", "didi", "sister")
+            .any { clean.contains(it) } -> "female"
+        listOf("elder", "grandpa", "grandfather", "dada", "दादा", "grandma", "dadi", "दादी", "baba", "बुजुर्ग", "guru")
+            .any { clean.contains(it) } -> "elder"
+        listOf("villain", "ghost", "bhoot", "भूत", "monster", "demon", "राक्षस", "killer", "shadow")
+            .any { clean.contains(it) } -> "villain"
+        else -> "male"
+    }
+}
+
+fun buildAutoCastFromDetectedSpeakers(speakers: List<String>): VoiceCastConfigDto {
+    val cleanSpeakers = speakers.take(6)
+    val members = cleanSpeakers.mapIndexed { idx, speaker ->
+        val role = inferRoleForSpeakerLabel(speaker)
+        val fallbackVoice = when {
+            role != "male" -> recommendedVoiceForRole(role)
+            idx == 0 -> "Charon"
+            else -> "Puck"
+        }
+        VoiceCastMemberDto(
+            speaker = speaker,
+            voiceId = fallbackVoice,
+            roleType = role,
+            mood = if (role == "narrator") "emotional" else "auto",
+            speed = if (role == "child") 1.02 else 1.0,
+            subtitleColor = defaultSubtitleColorHex(role)
+        )
+    }
+    return VoiceCastConfigDto(
+        enabled = true,
+        pauseBetweenSpeakersMs = 320,
+        colorCodeSubtitles = true,
+        members = members
+    )
+}
+
+fun defaultSubtitleColorHex(roleType: String): String = when (roleType.lowercase()) {
+    "male" -> "#38BDF8"
+    "female" -> "#FF7AD9"
+    "child" -> "#4ADE80"
+    "elder" -> "#FBBF24"
+    "villain" -> "#FF5252"
+    else -> "#FFE600"
+}
+
+private fun parseColorDot(roleType: String, hexOverride: String?): Color {
+    val hex = hexOverride?.takeIf { Regex("^#[0-9a-fA-F]{6}$").matches(it) }
+        ?: defaultSubtitleColorHex(roleType)
+    return runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrElse { StudioAmber }
+}
 
 fun defaultFamilyStoryCast(enabled: Boolean = true): VoiceCastConfigDto = VoiceCastConfigDto(
     enabled = enabled,
@@ -210,7 +371,7 @@ fun StoryVoiceCastSection(
     voiceCast: VoiceCastConfigDto,
     voices: List<StudioVoiceOption>,
     onVoiceCastChange: (VoiceCastConfigDto) -> Unit,
-    onPreviewMember: ((voiceId: String, roleType: String, mood: String) -> Unit)? = null,
+    onPreviewMember: ((voiceId: String, roleType: String, mood: String, speed: Double) -> Unit)? = null,
     previewingVoiceId: String? = null,
     playingVoiceId: String? = null,
     onStopPreview: (() -> Unit)? = null,
@@ -335,10 +496,37 @@ fun StoryVoiceCastSection(
                 }
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Color-Code Subtitles by Speaker",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Highlights each character's dialogue in their own caption accent color",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = voiceCast.colorCodeSubtitles,
+                    onCheckedChange = { checked ->
+                        onVoiceCastChange(voiceCast.copy(colorCodeSubtitles = checked))
+                    },
+                    modifier = Modifier.testTag("voice_cast_color_subtitles_switch")
+                )
+            }
+
             activeMembers.forEachIndexed { index, member ->
                 StoryCastMemberRow(
                     index = index,
                     member = member,
+                    colorCodeSubtitles = voiceCast.colorCodeSubtitles,
                     canDelete = activeMembers.size > 2,
                     voices = availableVoices,
                     isPreviewing = previewingVoiceId.equals(member.voiceId, ignoreCase = true),
@@ -357,7 +545,7 @@ fun StoryVoiceCastSection(
                             if (playingVoiceId.equals(member.voiceId, ignoreCase = true)) {
                                 onStopPreview?.invoke()
                             } else {
-                                onPreviewMember(member.voiceId, member.roleType, member.mood)
+                                onPreviewMember(member.voiceId, member.roleType, member.mood, member.speed)
                             }
                         }
                     } else null
@@ -406,6 +594,7 @@ fun StoryVoiceCastSection(
 private fun StoryCastMemberRow(
     index: Int,
     member: VoiceCastMemberDto,
+    colorCodeSubtitles: Boolean,
     canDelete: Boolean,
     voices: List<StudioVoiceOption>,
     isPreviewing: Boolean,
@@ -501,28 +690,47 @@ private fun StoryCastMemberRow(
                         selected = member.roleType.equals(roleId, ignoreCase = true),
                         onClick = {
                             val suggestedVoice = recommendedVoiceForRole(roleId)
-                            onUpdate(member.copy(roleType = roleId, voiceId = suggestedVoice))
+                            onUpdate(
+                                member.copy(
+                                    roleType = roleId,
+                                    voiceId = suggestedVoice,
+                                    subtitleColor = defaultSubtitleColorHex(roleId)
+                                )
+                            )
                         },
                         label = { Text(roleLabel) }
                     )
                 }
             }
 
-            val roleHint = when (member.roleType.lowercase()) {
-                "child" -> "Child timbre pitch-shaping active (+bright kid tone)"
-                "elder" -> "Warm elder voice depth active"
-                "villain" -> "Deep dramatic villain resonance active"
-                else -> "Locked voice: ${member.voiceId}"
-            }
-            Text(
-                text = roleHint,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (member.roleType == "child" || member.roleType == "elder" || member.roleType == "villain") {
-                    StudioAmber
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (colorCodeSubtitles) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(parseColorDot(member.roleType, member.subtitleColor))
+                    )
                 }
-            )
+                val roleHint = when (member.roleType.lowercase()) {
+                    "child" -> "Child timbre pitch-shaping active (+bright kid tone)"
+                    "elder" -> "Warm elder voice depth active"
+                    "villain" -> "Deep dramatic villain resonance active"
+                    else -> "Locked voice: ${member.voiceId}"
+                }
+                Text(
+                    text = roleHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (member.roleType == "child" || member.roleType == "elder" || member.roleType == "villain") {
+                        StudioAmber
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
 
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -533,6 +741,26 @@ private fun StoryCastMemberRow(
                         selected = member.voiceId.equals(voice.id, ignoreCase = true),
                         onClick = { onUpdate(member.copy(voiceId = voice.id)) },
                         label = { Text("${voice.displayName} (${voice.badge.first()})") }
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                CAST_MEMBER_SPEED_OPTIONS.forEach { (spd, label) ->
+                    FilterChip(
+                        selected = kotlin.math.abs(member.speed - spd) < 0.04,
+                        onClick = { onUpdate(member.copy(speed = spd)) },
+                        label = { Text(label) }
+                    )
+                }
+                CAST_MEMBER_MOOD_OPTIONS.forEach { (moodId, moodLabel) ->
+                    FilterChip(
+                        selected = member.mood.equals(moodId, ignoreCase = true),
+                        onClick = { onUpdate(member.copy(mood = moodId)) },
+                        label = { Text(moodLabel) }
                     )
                 }
             }

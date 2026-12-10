@@ -45,8 +45,13 @@ export async function trimAudioDeadAir(params: {
   workDir: string;
   inputAudioPath: string;
   originalDurationSec: number;
+  minPauseSec?: number;
 }): Promise<{ audioPath: string; durationSec: number; trimmed: boolean }> {
   const outPath = resolveConfinedPath(params.workDir, 'narration_tight.wav');
+  const stopDurSec = Math.max(
+    0.25,
+    Math.min(1.5, Number.isFinite(params.minPauseSec) ? Number(params.minPauseSec) : 0.34)
+  );
   try {
     await execFileAsync(
       config.ffmpegPath,
@@ -57,7 +62,7 @@ export async function trimAudioDeadAir(params: {
         '-i',
         params.inputAudioPath,
         '-af',
-        'silenceremove=start_periods=1:start_duration=0.05:start_threshold=-42dB:stop_periods=-1:stop_duration=0.34:stop_threshold=-38dB',
+        `silenceremove=start_periods=1:start_duration=0.05:start_threshold=-42dB:stop_periods=-1:stop_duration=${stopDurSec.toFixed(2)}:stop_threshold=-38dB`,
         '-ar',
         '24000',
         '-ac',

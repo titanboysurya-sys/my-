@@ -84,7 +84,11 @@ import {
   STUDIO_VOICE_CATALOG,
   synthesizeVoicePreview,
 } from '../services/voiceService.js';
-import { normalizeVoiceCastConfig } from '../services/multiSpeakerService.js';
+import {
+  normalizeVoiceCastConfig,
+  parseMultiSpeakerDialogueTurns,
+  stripMultiSpeakerLabelsForSubtitles,
+} from '../services/multiSpeakerService.js';
 
 const voiceCastMemberSchema = z.object({
   speaker: z.string().min(1).max(40),
@@ -1130,6 +1134,9 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
             subtitle_font: normalizeSubtitleFont(body.subtitleFont),
             subtitle_script_mode: normalizeSubtitleScriptMode(body.subtitleScriptMode),
             keyword_emphasis: body.keywordEmphasis,
+            series_context: body.seriesName?.trim()
+              ? `Series "${body.seriesName.trim()}" — Episode ${i + 1} of ${body.topics.length}. Keep recurring character names, voices, and story continuity identical across every part.`
+              : `Multi-part story series — Episode ${i + 1} of ${body.topics.length}. Maintain consistent characters and continuity.`,
           },
           status: 'queued',
         })
@@ -1184,22 +1191,50 @@ apiRouter.put('/projects/:id/script', async (req: AuthenticatedRequest, res: Res
       .parse(req.body);
 
     const supabase = getSupabaseAdmin();
-    const { data: latest } = await supabase
-      .from('scripts')
-      .select('version')
-      .eq('project_id', projectId)
-      .eq('user_id', userId)
-      .order('version', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+    const [{ data: project }, { data: latest }] = await Promise.all([
+      supabase
+        .from('projects')
+        .select('id, upload_config')
+        .eq('id', projectId)
+        .eq('user_id', userId)
+        .maybeSingle(),
+      supabase
+        .from('scripts')
+        .select('version')
+        .eq('project_id', projectId)
+        .eq('user_id', userId)
+        .order('version', { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
 
+    if (!project) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+
+    const uploadCfg = (project.upload_config || {}) as Record<string, unknown>;
+    const voiceCast = normalizeVoiceCastConfig(uploadCfg.voice_cast);
+    const hasMultiCast = Boolean(voiceCast?.enabled && voiceCast.members.length >= 2);
     const parsedEdit = parseDelimitedScriptSections(body.narrationText);
-    const expressiveSpoken =
+
+    let expressiveSpoken =
       prepareExpressiveTtsText(body.narrationText) ||
       parsedEdit.voiceoverScript ||
       sanitizeSpokenNarration(body.narrationText) ||
       body.narrationText.trim();
-    const words = sanitizeSubtitleDisplayText(expressiveSpoken).split(/\s+/).filter(Boolean).length;
+
+    if (hasMultiCast && voiceCast) {
+      const turns = parseMultiSpeakerDialogueTurns(body.narrationText, voiceCast);
+      if (turns.length > 0) {
+        expressiveSpoken = turns.map((t) => `${t.member.speaker}: ${t.expressiveText}`).join('\n');
+      }
+    }
+
+    const spokenForWordCount = hasMultiCast
+      ? stripMultiSpeakerLabelsForSubtitles(expressiveSpoken, voiceCast)
+      : sanitizeSubtitleDisplayText(expressiveSpoken);
+    const words = spokenForWordCount.split(/\s+/).filter(Boolean).length;
     const { data: script, error } = await supabase
       .from('scripts')
       .insert({
@@ -1286,6 +1321,13 @@ apiRouter.post('/projects/:id/script/regenerate', sensitiveRateLimiter, async (r
       return;
     }
 
+    const regenUploadCfg = (project.upload_config || {}) as Record<string, unknown>;
+    const regenVoiceCast = normalizeVoiceCastConfig(regenUploadCfg.voice_cast);
+    const regenSeriesContext =
+      typeof regenUploadCfg.series_context === 'string' && regenUploadCfg.series_context.trim()
+        ? regenUploadCfg.series_context.trim()
+        : undefined;
+
     const ai = await createAIProviderForUser(userId);
     const generated = await generateScriptWithAI(ai, {
       topic: project.topic,
@@ -1294,6 +1336,8 @@ apiRouter.post('/projects/:id/script/regenerate', sensitiveRateLimiter, async (r
       contentStyle: project.content_style,
       durationSeconds: body.durationSeconds || project.duration_seconds,
       tone: body.tone || 'engaging',
+      voiceCast: regenVoiceCast,
+      seriesContext: regenSeriesContext,
     });
 
     const { data: latest } = await supabase

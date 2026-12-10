@@ -44,6 +44,7 @@ export interface TimelineSceneClip {
   durationSec: number;
   subtitleText: string;
   transition: string;
+  speakerHighlightColor?: string;
 }
 
 export type SubtitlePresetId =
@@ -154,6 +155,7 @@ export interface SubtitleStyleConfig {
   fontStyle?: SubtitleFontId;
   scriptMode?: SubtitleScriptMode;
   keywordEmphasis?: boolean;
+  colorCodeSubtitles?: boolean;
   fontSize: number;
   primaryColor: string;
   highlightColor?: string;
@@ -1088,6 +1090,12 @@ export function buildSynchronizedAss(
     const cleanSubtitle = useHinglish ? transliterateDevanagariToHinglish(rawCleanSub) : rawCleanSub;
     const chunks = splitCaptionChunks(cleanSubtitle, maxWords);
     const sceneWordTimings = aligned.wordTimingsByScene[sceneIdx] || [];
+    const rawSceneColor = aligned.clips[sceneIdx].speakerHighlightColor;
+    const sceneSpeakerHex =
+      style.colorCodeSubtitles && rawSceneColor && /^#[0-9a-fA-F]{6}$/.test(rawSceneColor)
+        ? rawSceneColor.toUpperCase()
+        : null;
+    const sceneSpeakerAss = sceneSpeakerHex ? hexToAssColor(sceneSpeakerHex, '00') : null;
     if (chunks.length === 0 || sceneWordTimings.length === 0) continue;
 
     let wordOffset = 0;
@@ -1116,8 +1124,10 @@ export function buildSynchronizedAss(
       if (!resolved.dynamicWordHighlight || chunkWords.length === 1 || resolved.pillBoxMode) {
         if (resolved.pillBoxMode) {
           const paletteIdx = (globalWordIdx + ci) % pillBgAssList.length;
-          const pillBgAss = pillBgAssList[paletteIdx];
-          const pillTextAss = highlightAssList[paletteIdx % highlightAssList.length];
+          const pillBgAss = sceneSpeakerAss || pillBgAssList[paletteIdx];
+          const pillTextAss = sceneSpeakerHex
+            ? hexToAssColor(sceneSpeakerHex === '#FF5252' ? '#FFFFFF' : '#101218', '00')
+            : highlightAssList[paletteIdx % highlightAssList.length];
           const xPad = Math.max(10, Math.round(fontSize * 0.28));
           const yPad = Math.max(6, Math.round(fontSize * 0.14));
           const springAnim = `\\fscx92\\fscy92\\t(0,85,\\fscx112\\fscy112)\\t(85,180,\\fscx100\\fscy100)`;
@@ -1130,9 +1140,12 @@ export function buildSynchronizedAss(
         }
 
         const isPower = keywordEmphasisEnabled && isEmphasisPowerWord(chunkWords[0]);
-        const activeColor = isPower
-          ? emphasisPowerAss
-          : highlightAssList[globalWordIdx % highlightAssList.length];
+        const activeColor =
+          sceneSpeakerAss && !isPower
+            ? sceneSpeakerAss
+            : isPower
+              ? emphasisPowerAss
+              : highlightAssList[globalWordIdx % highlightAssList.length];
         const peakScale = Math.min(130, resolved.wordPopScale + (isPower ? 6 : 0));
         const animTag = resolved.springPopAnimation
           ? `\\fscx88\\fscy88\\t(0,80,\\fscx${peakScale}\\fscy${peakScale})\\t(80,175,\\fscx104\\fscy104)`
@@ -1143,7 +1156,9 @@ export function buildSynchronizedAss(
         const textOut =
           resolved.dynamicWordHighlight && chunkWords.length === 1
             ? `{${neonBlurTag}\\c${activeColor}&${animTag}}${chunkWords[0]}{\\r}`
-            : chunkWords.join(' ');
+            : sceneSpeakerAss
+              ? `{\\c${sceneSpeakerAss}&}${chunkWords.join(' ')}{\\r}`
+              : chunkWords.join(' ');
         dialogueLines.push(
           `Dialogue: 0,${formatAssTime(chunkStart)},${formatAssTime(chunkEnd)},Default,,0,0,0,,${textOut}`
         );
@@ -1163,7 +1178,7 @@ export function buildSynchronizedAss(
         const activeIsPower = keywordEmphasisEnabled && isEmphasisPowerWord(chunkWords[wi]);
         const hlColor = activeIsPower
           ? emphasisPowerAss
-          : highlightAssList[(globalWordIdx + wi) % highlightAssList.length];
+          : sceneSpeakerAss || highlightAssList[(globalWordIdx + wi) % highlightAssList.length];
         const peakScale = Math.min(126, resolved.wordPopScale + (activeIsPower ? 5 : 0));
         const popTag = resolved.springPopAnimation
           ? `\\t(0,80,\\fscx${peakScale}\\fscy${peakScale})\\t(80,180,\\fscx${Math.max(104, resolved.wordPopScale - 4)}\\fscy${Math.max(104, resolved.wordPopScale - 4)})`

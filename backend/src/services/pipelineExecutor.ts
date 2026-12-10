@@ -53,6 +53,7 @@ import {
   type VoiceProviderName,
 } from './voiceService.js';
 import {
+  assignSpeakerColorsToScenes,
   normalizeVoiceCastConfig,
   parseMultiSpeakerDialogueTurns,
   stripMultiSpeakerLabelsForSubtitles,
@@ -358,6 +359,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       subtitle_font?: string;
       subtitle_script_mode?: string;
       keyword_emphasis?: boolean;
+      series_context?: string | null;
     };
 
     const editingPace = normalizeEditingPace(
@@ -386,6 +388,10 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       typeof uploadCfgTop.character_bible === 'string' && uploadCfgTop.character_bible.trim()
         ? uploadCfgTop.character_bible.trim()
         : null;
+    const seriesContext =
+      typeof uploadCfgTop.series_context === 'string' && uploadCfgTop.series_context.trim()
+        ? uploadCfgTop.series_context.trim()
+        : undefined;
     const watermarkEnabled = uploadCfgTop.watermark_enabled !== false;
     const watermarkText =
       typeof uploadCfgTop.watermark_text === 'string' && uploadCfgTop.watermark_text.trim()
@@ -636,6 +642,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
           hookStyle,
           references,
           voiceCast,
+          seriesContext,
         });
 
         const nextVersion = (latestScript?.version || 0) + 1;
@@ -1380,10 +1387,15 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
     await updateJobStage(job.id, project.id, 'preparing_timeline', 68, 'Trimming dead air & synchronizing captions to voiceover', completedStages);
 
     if (whisperSyncEnabled || editingPace === 'viral_fast') {
+      const multiSpeakerMinPauseSec =
+        isMultiSpeakerActive && voiceCast
+          ? Math.max(0.55, (voiceCast.pauseBetweenSpeakersMs + 160) / 1000)
+          : undefined;
       const trimmed = await trimAudioDeadAir({
         workDir,
         inputAudioPath: localNarrationPath,
         originalDurationSec: narrationDurationSec,
+        minPauseSec: multiSpeakerMinPauseSec,
       });
       localNarrationPath = trimmed.audioPath;
       narrationDurationSec = trimmed.durationSec;
@@ -1480,6 +1492,15 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       ? sanitizeSpokenNarration(latestScript.title_idea || latestScript.hook || project.title || resolvedTopic)
       : null;
 
+    const colorCodedClips =
+      isMultiSpeakerActive && voiceCast?.colorCodeSubtitles
+        ? assignSpeakerColorsToScenes(
+            ttsSpokenText,
+            syncedTimelineClips,
+            voiceCast
+          )
+        : syncedTimelineClips;
+
     const subCfgRaw = (project.subtitle_style || {}) as Record<string, unknown>;
     const subtitleStyle: SubtitleStyleConfig = {
       enabled: subCfgRaw.enabled !== false,
@@ -1497,6 +1518,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         typeof subCfgRaw.keyword_emphasis === 'boolean'
           ? subCfgRaw.keyword_emphasis
           : keywordEmphasis,
+      colorCodeSubtitles: Boolean(isMultiSpeakerActive && voiceCast?.colorCodeSubtitles),
       fontSize: Number(subCfgRaw.font_size || 44),
       primaryColor: String(subCfgRaw.primary_color || '#FFFFFF'),
       highlightColor: String(subCfgRaw.highlight_color || '#FFE600'),
@@ -1509,7 +1531,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
 
     const rendered = await renderVideoWithFfmpeg({
       workDir,
-      clips: syncedTimelineClips,
+      clips: colorCodedClips,
       narrationAudioPath: localNarrationPath,
       totalNarrationDurationSec: narrationDurationSec,
       format: project.format,

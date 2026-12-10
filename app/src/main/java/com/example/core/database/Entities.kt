@@ -104,6 +104,8 @@ data class CachedScriptSessionEntity(
     val durationSeconds: Int,
     val currentScript: String,
     val memorySummary: String,
+    val characterBible: String = "",
+    val voiceCastJson: String? = null,
     val messagesJson: String,
     val createdAt: String,
     val updatedAt: String

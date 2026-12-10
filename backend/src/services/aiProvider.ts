@@ -18,6 +18,7 @@ import {
 import {
   buildMultiSpeakerScriptPromptInstructions,
   parseMultiSpeakerDialogueTurns,
+  stripMultiSpeakerLabelsForSubtitles,
   type VoiceCastConfig,
 } from './multiSpeakerService.js';
 import {
@@ -890,6 +891,7 @@ export async function generateScriptWithAI(
     hookStyle?: 'viral_retention' | 'story_arc' | 'standard';
     references?: ResearchReference[];
     voiceCast?: VoiceCastConfig | null;
+    seriesContext?: string;
   }
 ): Promise<GeneratedScript> {
   const words = targetWordRangeForDuration(params.durationSeconds);
@@ -948,6 +950,11 @@ Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} w
     durationSeconds: params.durationSeconds,
     targetWordRange: words,
     verifiedReferences: params.references || [],
+    ...(params.seriesContext
+      ? {
+          seriesEpisodeContext: params.seriesContext,
+        }
+      : {}),
     ...(hasMultiSpeakerCast && params.voiceCast
       ? {
           multiSpeakerCast: params.voiceCast.members.map((m) => ({
@@ -1024,7 +1031,10 @@ Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} w
 
   const cleanHook = sanitizeSpokenNarration(raw.hook || '');
   const cleanEnding = sanitizeSpokenNarration(raw.ending || '');
-  const wordCount = narration.split(/\s+/).filter(Boolean).length;
+  const spokenForCount = hasMultiSpeakerCast
+    ? stripMultiSpeakerLabelsForSubtitles(narration, params.voiceCast)
+    : narration;
+  const wordCount = spokenForCount.split(/\s+/).filter(Boolean).length;
 
   return {
     titleIdea: (raw.titleIdea || params.topic).trim(),

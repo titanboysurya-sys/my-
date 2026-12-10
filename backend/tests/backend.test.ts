@@ -77,6 +77,7 @@ import {
   normalizeVisualMatchMode,
 } from '../src/services/geminiVisualService.js';
 import {
+  assignSpeakerColorsToScenes,
   buildMultiSpeakerScriptPromptInstructions,
   buildRoleAudioFilter,
   buildRoleVocalDirectionPrompt,
@@ -132,6 +133,7 @@ import {
   isWhisperWordCoverageValid,
   mapScriptWordsToWhisperTimings,
   parseSilenceDetectIntervals,
+  trimAudioDeadAir,
 } from '../src/services/whisperAlignService.js';
 import {
   computeRetryBackoffSeconds,
@@ -2632,8 +2634,8 @@ test('Multi-Speaker Story Cast (3-6 voices: Narrator, Husband, Wife, Child) + Se
     await execFileAsync('ffmpeg', [
       '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-ac', '1', '-ar', '24000', rawTurn2Path,
     ]);
-    const shaped1 = await shapeSpeakerTurnAudioToWav(await fs.readFile(rawTurn1Path), 'wav', 'narrator', 'studio_clean');
-    const shaped2 = await shapeSpeakerTurnAudioToWav(await fs.readFile(rawTurn2Path), 'wav', 'child', 'studio_clean');
+    const shaped1 = await shapeSpeakerTurnAudioToWav(await fs.readFile(rawTurn1Path), 'wav', 'narrator', tmpDir);
+    const shaped2 = await shapeSpeakerTurnAudioToWav(await fs.readFile(rawTurn2Path), 'wav', 'child', tmpDir);
     const stitched = await stitchDialogueTurnWavsWithPauses([shaped1, shaped2], 320, tmpDir);
 
     assert.equal(stitched.subarray(0, 4).toString('ascii'), 'RIFF');
@@ -2643,9 +2645,53 @@ test('Multi-Speaker Story Cast (3-6 voices: Narrator, Husband, Wife, Child) + Se
       durationSec >= 2.15 && durationSec <= 2.55,
       `Expected ~2.32s stitched WAV (1s + 0.32s pause + 1s), got ${durationSec.toFixed(2)}s`
     );
+
+    // Ensure intentional inter-speaker pauses survive trimAudioDeadAir when minPauseSec protects them
+    const stitchedPath = path.join(tmpDir, 'stitched.wav');
+    await fs.writeFile(stitchedPath, stitched);
+    const keptPause = await trimAudioDeadAir({
+      workDir: tmpDir,
+      inputAudioPath: stitchedPath,
+      originalDurationSec: durationSec,
+      minPauseSec: 0.65,
+    });
+    assert.ok(
+      keptPause.durationSec >= durationSec - 0.15,
+      `Expected 320ms inter-speaker pause preserved with minPauseSec=0.65, got ${keptPause.durationSec.toFixed(2)}s`
+    );
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+
+  // 5b. Per-speaker subtitle color-coding propagates into synchronized ASS captions
+  const colorCast = { ...cast, colorCodeSubtitles: true };
+  const dummyClips = turns.map((t, idx) => ({
+    sceneNumber: idx + 1,
+    localMediaPath: `/tmp/clip_${idx + 1}.mp4`,
+    mediaType: 'video' as const,
+    durationSec: 2,
+    subtitleText: t.cleanSubtitleText,
+    transition: 'fade',
+  }));
+  const coloredClips = assignSpeakerColorsToScenes(multiSpeakerScript, dummyClips, colorCast);
+  assert.equal(coloredClips[0].speakerHighlightColor, '#FFE600');
+  assert.equal(coloredClips[1].speakerHighlightColor, '#38BDF8');
+  assert.equal(coloredClips[2].speakerHighlightColor, '#FF7AD9');
+  assert.equal(coloredClips[3].speakerHighlightColor, '#4ADE80');
+
+  const assOut = buildSynchronizedAss(coloredClips, 1080, 1920, {
+    enabled: true,
+    burnIn: true,
+    preset: 'mrbeast',
+    colorCodeSubtitles: true,
+    fontSize: 44,
+    primaryColor: '#FFFFFF',
+    outlineColor: '#000000',
+    position: 'bottom_safe',
+  });
+  assert.ok(assOut.includes('&H00F8BD38'), 'Male Husband subtitle color (#38BDF8 -> BGR &H00F8BD38) missing from ASS');
+  assert.ok(assOut.includes('&H00D97AFF'), 'Female Wife subtitle color (#FF7AD9 -> BGR &H00D97AFF) missing from ASS');
+  assert.ok(assOut.includes('&H0080DE4A'), 'Child subtitle color (#4ADE80 -> BGR &H0080DE4A) missing from ASS');
 
   // 6. AI Script Studio Series Voice Lock + Character Bible continuity across Part 1 -> Part 2
   const promptInstructions = buildMultiSpeakerScriptPromptInstructions(cast);

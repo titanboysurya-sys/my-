@@ -504,10 +504,11 @@ private fun AutoTubeStudioRoot(
                                     onSetDuration = scriptStudioViewModel::setDurationSeconds,
                                     onSetVoiceCast = scriptStudioViewModel::setVoiceCast,
                                     onSetCharacterBible = scriptStudioViewModel::setCharacterBible,
-                                    onPreviewCastMember = { vid, roleType, mood ->
+                                    onPreviewCastMember = { vid, roleType, mood, spd ->
                                         voiceSettingsViewModel.previewVoice(
                                             voiceId = vid,
                                             languageOverride = scriptStudioState.selectedLanguage,
+                                            speedOverride = spd,
                                             moodOverride = mood,
                                             roleTypeOverride = roleType
                                         )

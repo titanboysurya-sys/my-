@@ -588,6 +588,64 @@ export function stripMultiSpeakerLabelsForSubtitles(
 }
 
 /**
+ * Maps each rendered scene clip to the active speaker's subtitle accent color in chronological
+ * spoken-word order when color-coded multi-speaker subtitles are enabled.
+ */
+export function assignSpeakerColorsToScenes<T extends { subtitleText: string; speakerHighlightColor?: string }>(
+  rawScript: string,
+  scenes: T[],
+  cast?: VoiceCastConfig | null
+): T[] {
+  if (!cast || !cast.enabled || !cast.colorCodeSubtitles || cast.members.length === 0 || scenes.length === 0) {
+    return scenes;
+  }
+
+  const turns = parseMultiSpeakerDialogueTurns(rawScript, cast);
+  if (turns.length === 0) return scenes;
+
+  const wordColors: string[] = [];
+  for (const turn of turns) {
+    const color =
+      turn.member.subtitleColor || defaultSubtitleColorForRole(turn.member.roleType);
+    const words = turn.cleanSubtitleText.split(/\s+/).filter(Boolean);
+    for (let i = 0; i < words.length; i++) {
+      wordColors.push(color);
+    }
+  }
+  if (wordColors.length === 0) return scenes;
+
+  let cursor = 0;
+  return scenes.map((scene) => {
+    const sceneWordCount = sanitizeSubtitleDisplayText(scene.subtitleText || '')
+      .split(/\s+/)
+      .filter(Boolean).length;
+    if (sceneWordCount === 0) return scene;
+
+    const start = Math.min(cursor, wordColors.length - 1);
+    const end = Math.min(wordColors.length, start + sceneWordCount);
+    cursor = end;
+
+    const counts = new Map<string, number>();
+    for (let idx = start; idx < end; idx++) {
+      const c = wordColors[idx];
+      counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    let dominantColor = wordColors[start];
+    let bestCount = -1;
+    for (const [color, count] of counts.entries()) {
+      if (count > bestCount) {
+        bestCount = count;
+        dominantColor = color;
+      }
+    }
+    return {
+      ...scene,
+      speakerHighlightColor: dominantColor,
+    };
+  });
+}
+
+/**
  * Builds role-aware Gemini TTS vocal direction prompt so a Child sounds genuinely like a child,
  * an Elder sounds warm and seasoned, a Villain sounds dark/ominous, and the Narrator contrasts
  * cleanly from dialogue characters.

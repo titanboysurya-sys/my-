@@ -184,6 +184,52 @@ fun DashboardScreen(
             }
         }
 
+        // Cloud Backend Version Notice (shown only if live Render server is older than v2.4.0)
+        val liveHealth = uiState.healthCheckResult
+        val missingLatestCaps = liveHealth != null && (
+            !liveHealth.capabilities.contains("project_download_stream") ||
+                !liveHealth.capabilities.contains("custom_bgm")
+            )
+        if (missingLatestCaps) {
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = StudioAmber.copy(alpha = 0.12f)),
+                    border = BorderStroke(1.dp, StudioAmber.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_backend_update_notice")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = "Backend update recommended",
+                            tint = StudioAmber,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Cloud Server Update Available",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = StudioAmber
+                            )
+                            Text(
+                                text = "Redeploy your Render backend to enable direct MP4 stream downloads, Custom BGM upload, and YouTube Chapters.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Quick Entry to Conversational AI Script Studio (with Project Memory)
         item {
             Card(

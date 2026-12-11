@@ -186,6 +186,22 @@ interface AutoTubeBackendApi {
         @Body request: SendScriptStudioMessageRequest
     ): SendScriptStudioMessageResponse
 
+    // Reliable MP4 Download URL
+    @GET("api/projects/{id}/download-url")
+    suspend fun getProjectDownloadUrl(@Path("id") id: String): ProjectDownloadUrlResponse
+
+    // Custom BGM Audio Library
+    @GET("api/music")
+    suspend fun getCustomBgmTracks(): CustomBgmListResponse
+
+    @POST("api/music/upload")
+    suspend fun uploadCustomBgmTrack(
+        @Body request: UploadCustomBgmRequest
+    ): UploadCustomBgmResponse
+
+    @DELETE("api/music/{id}")
+    suspend fun deleteCustomBgmTrack(@Path("id") id: String): SimpleStatusResponse
+
     // Account Deletion (Play Store & Multi-User Production Compliance)
     @DELETE("api/account")
     suspend fun deleteAccount(): SimpleStatusResponse

@@ -37,11 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,8 +46,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
@@ -61,23 +59,20 @@ import com.example.R
 import com.example.core.database.CachedProjectEntity
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioSectionHeader
-import com.example.ui.components.downloadVideoToDownloads
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.StudioAmber
-import kotlinx.coroutines.launch
 
 @Composable
 fun ProjectsScreen(
     projects: List<CachedProjectEntity>,
+    downloadingProjectId: String? = null,
+    downloadProgressPercent: Int? = null,
     onRefresh: () -> Unit,
     onCreateNew: () -> Unit,
     onOpenProject: (String) -> Unit,
-    onDownloadFeedback: (message: String, isError: Boolean) -> Unit = { _, _ -> }
+    onDownloadProject: (projectId: String, title: String, fallbackUrl: String?) -> Unit = { _, _, _ -> }
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var downloadingProjectId by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -229,31 +224,12 @@ fun ProjectsScreen(
                             }
                         }
 
-                        if (hasVideo && project.videoUrl != null) {
+                        if (hasVideo || project.status in setOf("ready_for_review", "published", "scheduled")) {
                             val isDownloadingThis = downloadingProjectId == project.id
                             IconButton(
                                 onClick = {
                                     if (downloadingProjectId != null) return@IconButton
-                                    scope.launch {
-                                        downloadingProjectId = project.id
-                                        val result = downloadVideoToDownloads(
-                                            context = context,
-                                            videoUrl = project.videoUrl,
-                                            title = project.title
-                                        )
-                                        downloadingProjectId = null
-                                        result.onSuccess { savedName ->
-                                            onDownloadFeedback(
-                                                "Saved to Downloads/$savedName",
-                                                false
-                                            )
-                                        }.onFailure { err ->
-                                            onDownloadFeedback(
-                                                err.message ?: "Could not save MP4. Open the project to refresh the link.",
-                                                true
-                                            )
-                                        }
-                                    }
+                                    onDownloadProject(project.id, project.title, project.videoUrl)
                                 },
                                 enabled = downloadingProjectId == null,
                                 modifier = Modifier
@@ -261,11 +237,21 @@ fun ProjectsScreen(
                                     .testTag("project_quick_download_${project.id}")
                             ) {
                                 if (isDownloadingThis) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.dp,
-                                        color = PipelineCyan
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(26.dp),
+                                            strokeWidth = 2.dp,
+                                            color = PipelineCyan
+                                        )
+                                        if (downloadProgressPercent != null && downloadProgressPercent > 0) {
+                                            Text(
+                                                text = "$downloadProgressPercent%",
+                                                fontSize = 8.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = PipelineCyan
+                                            )
+                                        }
+                                    }
                                 } else {
                                     Icon(
                                         imageVector = Icons.Rounded.Download,

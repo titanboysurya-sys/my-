@@ -65,9 +65,11 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.database.CachedYouTubeChannelEntity
+import com.example.core.network.CustomBgmTrackDto
 import com.example.core.network.PublishProjectRequest
 import com.example.core.network.ReplaceSceneMediaRequest
 import com.example.core.network.RerenderProjectRequest
+import com.example.core.network.SavedVoiceCastPresetDto
 import com.example.core.network.SceneDto
 import com.example.core.network.UpdateProjectSettingsRequest
 import com.example.core.network.VoiceCastConfigDto
@@ -85,7 +87,6 @@ import com.example.ui.components.VisualPrecisionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.buildUtcIsoFromLocalDateTime
 import com.example.ui.components.countSpokenScriptWords
-import com.example.ui.components.downloadVideoToDownloads
 import com.example.ui.components.parseVoiceCastFromMap
 import com.example.ui.components.shareVideoLink
 import com.example.ui.theme.PipelineCyan
@@ -94,7 +95,6 @@ import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioEmerald
 import com.example.ui.viewmodel.StudioUiState
 import com.example.ui.viewmodel.VoiceSettingsUiState
-import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.TimeZone
 
@@ -106,6 +106,7 @@ fun ProjectDetailScreen(
     voiceState: VoiceSettingsUiState = VoiceSettingsUiState(),
     channels: List<CachedYouTubeChannelEntity> = emptyList(),
     connectedProviders: Set<String> = emptySet(),
+    savedVoiceCastPresets: List<SavedVoiceCastPresetDto> = emptyList(),
     onLoadDetail: (String) -> Unit,
     onSaveScript: (projectId: String, narration: String, titleIdea: String?, approveAndContinue: Boolean) -> Unit,
     onRegenerateScript: (projectId: String, tone: String, durationSeconds: Int) -> Unit,
@@ -115,6 +116,11 @@ fun ProjectDetailScreen(
         rerenderRequest: RerenderProjectRequest?
     ) -> Unit,
     onPublishProject: (projectId: String, request: PublishProjectRequest) -> Unit,
+    onDownloadProject: (projectId: String, title: String, fallbackUrl: String?) -> Unit = { _, _, _ -> },
+    onUploadCustomBgm: (name: String, audioBase64: String, mimeType: String, fileName: String, onUploaded: (CustomBgmTrackDto) -> Unit) -> Unit = { _, _, _, _, _ -> },
+    onDeleteCustomBgm: (String) -> Unit = {},
+    onSaveVoiceCastPreset: (name: String, cast: VoiceCastConfigDto) -> Unit = { _, _ -> },
+    onDeleteVoiceCastPreset: (String) -> Unit = {},
     onPreviewVoice: (voiceId: String, provider: String, language: String, speed: Double, mood: String, fx: String) -> Unit = { _, _, _, _, _, _ -> },
     onPreviewCastMember: (voiceId: String, provider: String, language: String, speed: Double, roleType: String, mood: String) -> Unit = { _, _, _, _, _, _ -> },
     onStopVoicePreview: () -> Unit = {},
@@ -130,7 +136,6 @@ fun ProjectDetailScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     LaunchedEffect(projectId) {
         onLoadDetail(projectId)
@@ -149,7 +154,6 @@ fun ProjectDetailScreen(
     }
 
     var tone by remember { mutableStateOf("engaging") }
-    var isDownloadingMp4 by remember(projectId) { mutableStateOf(false) }
     var showDeleteDialog by remember(projectId) { mutableStateOf(false) }
 
     val initialScheduleCal = remember {
@@ -270,6 +274,7 @@ fun ProjectDetailScreen(
         visionVerify = editor.editVisionVerify,
         editingPace = editor.editEditingPace,
         bgmMood = editor.editBgmMood,
+        customBgmTrackId = editor.editCustomBgmTrackId,
         sfxEnabled = editor.editSfxEnabled,
         colorGrade = editor.editColorGrade,
         whisperSync = editor.editWhisperSync,
@@ -383,29 +388,14 @@ fun ProjectDetailScreen(
         } else if (detail != null && project != null) {
             if (!project.videoSignedUrl.isNullOrBlank()) {
                 item {
+                    val isDownloadingThis = uiState.downloadingProjectId == project.id
                     ProjectVideoPreviewCard(
                         project = project,
                         videoUrl = project.videoSignedUrl,
-                        isDownloading = isDownloadingMp4,
+                        isDownloading = isDownloadingThis,
+                        downloadProgressPercent = if (isDownloadingThis) uiState.downloadProgressPercent else null,
                         onDownload = {
-                            if (isDownloadingMp4) return@ProjectVideoPreviewCard
-                            scope.launch {
-                                isDownloadingMp4 = true
-                                val result = downloadVideoToDownloads(
-                                    context = context,
-                                    videoUrl = project.videoSignedUrl,
-                                    title = project.title
-                                )
-                                isDownloadingMp4 = false
-                                result.onSuccess { savedName ->
-                                    onNotifyUser("Saved to Downloads/$savedName", false)
-                                }.onFailure { err ->
-                                    onNotifyUser(
-                                        err.message ?: "Could not save MP4. Tap Refresh and retry.",
-                                        true
-                                    )
-                                }
-                            }
+                            onDownloadProject(project.id, project.title, project.videoSignedUrl)
                         },
                         onShare = { shareVideoLink(context, project.videoSignedUrl, project.title) }
                     )
@@ -613,7 +603,10 @@ fun ProjectDetailScreen(
                         },
                         previewingVoiceId = voiceState.previewingVoiceId,
                         playingVoiceId = voiceState.playingVoiceId,
-                        onStopPreview = onStopVoicePreview
+                        onStopPreview = onStopVoicePreview,
+                        savedPresets = savedVoiceCastPresets,
+                        onSaveCastPreset = onSaveVoiceCastPreset,
+                        onDeleteCastPreset = onDeleteVoiceCastPreset
                     )
                     HorizontalDivider()
                     SubtitleStyleSelectorSection(
@@ -628,7 +621,8 @@ fun ProjectDetailScreen(
                         keywordEmphasis = editor.editKeywordEmphasis,
                         onFontChange = { editor.editSubtitleFont = it },
                         onScriptModeChange = { editor.editSubtitleScriptMode = it },
-                        onKeywordEmphasisChange = { editor.editKeywordEmphasis = it }
+                        onKeywordEmphasisChange = { editor.editKeywordEmphasis = it },
+                        voiceCast = editor.editVoiceCast
                     )
                     HorizontalDivider()
                     VisualPrecisionControlsSection(
@@ -658,7 +652,21 @@ fun ProjectDetailScreen(
                         onSfxEnabledChange = { editor.editSfxEnabled = it },
                         onColorGradeChange = { editor.editColorGrade = it },
                         onWhisperSyncChange = { editor.editWhisperSync = it },
-                        onHookBannerEnabledChange = { editor.editHookBannerEnabled = it }
+                        onHookBannerEnabledChange = { editor.editHookBannerEnabled = it },
+                        customBgmTracks = uiState.customBgmTracks,
+                        selectedCustomBgmTrackId = editor.editCustomBgmTrackId,
+                        isUploadingBgm = uiState.isUploadingBgm,
+                        onSelectCustomBgmTrack = { editor.editCustomBgmTrackId = it },
+                        onUploadCustomBgm = { name, base64, mime, fname ->
+                            onUploadCustomBgm(name, base64, mime, fname) { uploaded ->
+                                editor.editCustomBgmTrackId = uploaded.id
+                            }
+                        },
+                        onDeleteCustomBgm = { trackId ->
+                            if (editor.editCustomBgmTrackId == trackId) editor.editCustomBgmTrackId = null
+                            onDeleteCustomBgm(trackId)
+                        },
+                        onCustomBgmError = { msg -> onNotifyUser(msg, true) }
                     )
                     HorizontalDivider()
                     BrandingAndMixerSection(
@@ -822,6 +830,7 @@ private class ProjectDetailEditorState(
     editVisionVerify: Boolean,
     editEditingPace: String,
     editBgmMood: String,
+    editCustomBgmTrackId: String?,
     editSfxEnabled: Boolean,
     editColorGrade: String,
     editWhisperSync: Boolean,
@@ -868,6 +877,7 @@ private class ProjectDetailEditorState(
     var editVisionVerify by mutableStateOf(editVisionVerify)
     var editEditingPace by mutableStateOf(editEditingPace)
     var editBgmMood by mutableStateOf(editBgmMood)
+    var editCustomBgmTrackId by mutableStateOf(editCustomBgmTrackId)
     var editSfxEnabled by mutableStateOf(editSfxEnabled)
     var editColorGrade by mutableStateOf(editColorGrade)
     var editWhisperSync by mutableStateOf(editWhisperSync)
@@ -936,6 +946,7 @@ private fun buildProjectDetailEditorState(
         editVisionVerify = uploadMap["vision_verify"] as? Boolean ?: true,
         editEditingPace = uploadMap["editing_pace"]?.toString()?.ifBlank { "viral_fast" } ?: "viral_fast",
         editBgmMood = uploadMap["bgm_mood"]?.toString()?.ifBlank { "auto" } ?: "auto",
+        editCustomBgmTrackId = musicMap["custom_track_id"]?.toString()?.takeIf { it.isNotBlank() },
         editSfxEnabled = uploadMap["sfx_enabled"] as? Boolean ?: true,
         editColorGrade = uploadMap["color_grade"]?.toString()?.ifBlank { "vibrant" } ?: "vibrant",
         editWhisperSync = uploadMap["whisper_sync"] as? Boolean ?: true,

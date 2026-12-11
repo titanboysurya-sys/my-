@@ -53,6 +53,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.ui.components.StudioBannerMessage
+import com.example.ui.components.deserializeSavedVoiceCastPresets
 import com.example.ui.screens.ApiKeysScreen
 import com.example.ui.screens.AuthSetupScreen
 import com.example.ui.screens.AutomationScreen
@@ -186,6 +187,9 @@ private fun AutoTubeStudioRoot(
     }
     val channels by viewModel.youtubeChannels.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
+    val savedVoiceCastPresets = remember(settings.savedVoiceCastPresetsJson) {
+        deserializeSavedVoiceCastPresets(settings.savedVoiceCastPresetsJson)
+    }
 
     // Launch Google OAuth 2.0 in AndroidX Custom Tabs (with default browser fallback)
     LaunchedEffect(uiState.pendingOAuthUrl) {
@@ -360,6 +364,7 @@ private fun AutoTubeStudioRoot(
                                     uiState = uiState,
                                     voiceState = voiceState,
                                     channels = channels,
+                                    savedVoiceCastPresets = savedVoiceCastPresets,
                                     onResearchTopics = viewModel::researchTopics,
                                     onSelectVoice = voiceSettingsViewModel::selectVoice,
                                     onSetVoiceProvider = voiceSettingsViewModel::setVoiceProvider,
@@ -392,6 +397,16 @@ private fun AutoTubeStudioRoot(
                                     onToggleDefaultWatermark = { enabled ->
                                         viewModel.updateAppPreferences(watermarkEnabled = enabled)
                                     },
+                                    onUploadCustomBgm = { name, base64, mime, fname, onUploaded ->
+                                        viewModel.uploadCustomBgmTrack(name, base64, mime, fname, onUploaded)
+                                    },
+                                    onDeleteCustomBgm = viewModel::deleteCustomBgmTrack,
+                                    onSaveVoiceCastPreset = viewModel::saveVoiceCastPreset,
+                                    onDeleteVoiceCastPreset = viewModel::deleteVoiceCastPreset,
+                                    onNotifyUser = { msg, isError ->
+                                        if (isError) viewModel.reportExternalError(msg)
+                                        else viewModel.reportExternalInfo(msg)
+                                    },
                                     onGenerateVideo = viewModel::createProjectAndGenerate,
                                     onGenerateBulkSeries = viewModel::createBulkProjects
                                 )
@@ -422,14 +437,15 @@ private fun AutoTubeStudioRoot(
                             composable(StudioRoutes.PROJECTS) {
                                 ProjectsScreen(
                                     projects = projects,
+                                    downloadingProjectId = uiState.downloadingProjectId,
+                                    downloadProgressPercent = uiState.downloadProgressPercent,
                                     onRefresh = viewModel::refreshProjects,
                                     onCreateNew = { navController.navigate(StudioRoutes.CREATE) },
                                     onOpenProject = { id ->
                                         navController.navigate(StudioRoutes.projectDetail(id))
                                     },
-                                    onDownloadFeedback = { msg, isError ->
-                                        if (isError) viewModel.reportExternalError(msg)
-                                        else viewModel.reportExternalInfo(msg)
+                                    onDownloadProject = { projectId, title, fallbackUrl ->
+                                        viewModel.downloadProjectVideo(context, projectId, title, fallbackUrl)
                                     }
                                 )
                             }
@@ -492,6 +508,7 @@ private fun AutoTubeStudioRoot(
                                 ScriptStudioScreen(
                                     uiState = scriptStudioState,
                                     voices = voiceState.voices,
+                                    savedVoiceCastPresets = savedVoiceCastPresets,
                                     previewingVoiceId = voiceState.previewingVoiceId,
                                     playingVoiceId = voiceState.playingVoiceId,
                                     onSelectSession = scriptStudioViewModel::selectSession,
@@ -504,6 +521,8 @@ private fun AutoTubeStudioRoot(
                                     onSetDuration = scriptStudioViewModel::setDurationSeconds,
                                     onSetVoiceCast = scriptStudioViewModel::setVoiceCast,
                                     onSetCharacterBible = scriptStudioViewModel::setCharacterBible,
+                                    onSaveVoiceCastPreset = viewModel::saveVoiceCastPreset,
+                                    onDeleteVoiceCastPreset = viewModel::deleteVoiceCastPreset,
                                     onPreviewCastMember = { vid, roleType, mood, spd ->
                                         voiceSettingsViewModel.previewVoice(
                                             voiceId = vid,
@@ -580,11 +599,21 @@ private fun AutoTubeStudioRoot(
                                     voiceState = voiceState,
                                     channels = channels,
                                     connectedProviders = connectedProviders,
+                                    savedVoiceCastPresets = savedVoiceCastPresets,
                                     onLoadDetail = viewModel::loadProjectDetail,
                                     onSaveScript = viewModel::saveProjectScript,
                                     onRegenerateScript = viewModel::regenerateProjectScript,
                                     onSaveSettingsAndRerender = viewModel::saveProjectSettingsAndRerender,
                                     onPublishProject = viewModel::publishProjectToYouTube,
+                                    onDownloadProject = { projectId, title, fallbackUrl ->
+                                        viewModel.downloadProjectVideo(context, projectId, title, fallbackUrl)
+                                    },
+                                    onUploadCustomBgm = { name, base64, mime, fname, onUploaded ->
+                                        viewModel.uploadCustomBgmTrack(name, base64, mime, fname, onUploaded)
+                                    },
+                                    onDeleteCustomBgm = viewModel::deleteCustomBgmTrack,
+                                    onSaveVoiceCastPreset = viewModel::saveVoiceCastPreset,
+                                    onDeleteVoiceCastPreset = viewModel::deleteVoiceCastPreset,
                                     onPreviewVoice = { vid, prov, lang, spd, mood, fx ->
                                         voiceSettingsViewModel.previewVoice(
                                             voiceId = vid,

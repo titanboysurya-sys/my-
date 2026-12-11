@@ -81,9 +81,16 @@ import {
   setDefaultYouTubeAccount,
 } from '../services/youtubeService.js';
 import {
+  normalizeVoiceMood,
   STUDIO_VOICE_CATALOG,
   synthesizeVoicePreview,
 } from '../services/voiceService.js';
+import {
+  deleteUserCustomBgmTrack,
+  listUserCustomBgmTracks,
+  resolveUserCustomBgmTrack,
+  uploadUserCustomBgmTrack,
+} from '../services/customBgmService.js';
 import {
   normalizeVoiceCastConfig,
   parseMultiSpeakerDialogueTurns,
@@ -98,9 +105,11 @@ const voiceCastMemberSchema = z.object({
     .enum(['narrator', 'male', 'female', 'child', 'elder', 'villain'])
     .default('narrator'),
   mood: z
-    .enum(['auto', 'energetic', 'emotional', 'suspense', 'spiritual', 'cinematic', 'casual'])
-    .default('auto'),
-  speed: z.number().min(0.8).max(1.35).default(1.0),
+    .string()
+    .max(32)
+    .default('auto')
+    .transform((val) => normalizeVoiceMood(val)),
+  speed: z.number().min(0.75).max(1.35).default(1.0),
   subtitleColor: z.string().max(16).optional(),
 });
 
@@ -686,6 +695,7 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
       musicVolume: z.number().min(0.0).max(0.6).default(0.16),
       sfxVolume: z.number().min(0.0).max(2.0).default(1.0),
       duckingEnabled: z.boolean().default(true),
+      customBgmTrackId: z.string().max(80).nullable().optional(),
       startImmediately: z.boolean().default(true),
     });
     const body = schema.parse(req.body);
@@ -730,6 +740,10 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
       body.editingPace || (body.format === '9:16' ? 'viral_fast' : 'balanced')
     );
 
+    const resolvedCustomBgm = body.customBgmTrackId
+      ? await resolveUserCustomBgmTrack(userId, body.customBgmTrackId)
+      : null;
+
     const { data: project, error } = await supabase
       .from('projects')
       .insert({
@@ -762,7 +776,9 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
           position: body.subtitlePosition,
         },
         music_config: {
-          enabled: body.bgmMood !== 'none',
+          enabled: body.bgmMood !== 'none' || Boolean(resolvedCustomBgm),
+          custom_track_id: resolvedCustomBgm?.id || null,
+          custom_track_name: resolvedCustomBgm?.name || null,
           music_volume: body.musicVolume,
           narration_volume: body.narrationVolume,
           sfx_volume: body.sfxVolume,
@@ -1038,6 +1054,7 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
         musicVolume: z.number().min(0.0).max(0.6).default(0.16),
         sfxVolume: z.number().min(0.0).max(2.0).default(1.0),
         duckingEnabled: z.boolean().default(true),
+        customBgmTrackId: z.string().max(80).nullable().optional(),
         scheduleIntervalHours: z.number().int().min(0).max(168).default(24),
         seriesName: z.string().max(80).nullable().optional(),
       })
@@ -1047,6 +1064,9 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
     const resolvedPace = normalizeEditingPace(
       body.editingPace || (body.format === '9:16' ? 'viral_fast' : 'balanced')
     );
+    const resolvedBulkCustomBgm = body.customBgmTrackId
+      ? await resolveUserCustomBgmTrack(userId, body.customBgmTrackId)
+      : null;
     const createdProjects: unknown[] = [];
     const createdJobs: unknown[] = [];
     const baseMs = Date.now();
@@ -1093,7 +1113,9 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
             position: body.subtitlePosition,
           },
           music_config: {
-            enabled: body.bgmMood !== 'none',
+            enabled: body.bgmMood !== 'none' || Boolean(resolvedBulkCustomBgm),
+            custom_track_id: resolvedBulkCustomBgm?.id || null,
+            custom_track_name: resolvedBulkCustomBgm?.name || null,
             music_volume: body.musicVolume,
             narration_volume: body.narrationVolume,
             sfx_volume: body.sfxVolume,
@@ -1436,6 +1458,7 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
         musicVolume: z.number().min(0.0).max(0.6).optional(),
         sfxVolume: z.number().min(0.0).max(2.0).optional(),
         duckingEnabled: z.boolean().optional(),
+        customBgmTrackId: z.string().max(80).nullable().optional(),
         voiceMood: z
           .enum(['auto', 'energetic', 'emotional', 'suspense', 'spiritual', 'cinematic', 'casual'])
           .optional(),
@@ -1513,11 +1536,29 @@ apiRouter.put('/projects/:id/settings', async (req: AuthenticatedRequest, res: R
       body.musicVolume !== undefined ||
       body.sfxVolume !== undefined ||
       body.duckingEnabled !== undefined ||
-      body.bgmMood !== undefined
+      body.bgmMood !== undefined ||
+      body.customBgmTrackId !== undefined
     ) {
+      let nextCustomTrackId = (existingMusic.custom_track_id as string | null | undefined) ?? null;
+      let nextCustomTrackName = (existingMusic.custom_track_name as string | null | undefined) ?? null;
+      if (body.customBgmTrackId !== undefined) {
+        if (!body.customBgmTrackId) {
+          nextCustomTrackId = null;
+          nextCustomTrackName = null;
+        } else {
+          const resolvedTrack = await resolveUserCustomBgmTrack(userId, body.customBgmTrackId);
+          nextCustomTrackId = resolvedTrack?.id || null;
+          nextCustomTrackName = resolvedTrack?.name || null;
+        }
+      }
       updates.music_config = {
         ...existingMusic,
-        enabled: body.bgmMood !== undefined ? body.bgmMood !== 'none' : existingMusic.enabled ?? true,
+        enabled:
+          body.bgmMood !== undefined
+            ? body.bgmMood !== 'none' || Boolean(nextCustomTrackId)
+            : (existingMusic.enabled ?? true) || Boolean(nextCustomTrackId),
+        custom_track_id: nextCustomTrackId,
+        custom_track_name: nextCustomTrackName,
         narration_volume: body.narrationVolume ?? existingMusic.narration_volume ?? 1.05,
         music_volume: body.musicVolume ?? existingMusic.music_volume ?? 0.16,
         sfx_volume: body.sfxVolume ?? existingMusic.sfx_volume ?? 1.0,
@@ -2970,6 +3011,157 @@ apiRouter.post(
   }
 );
 
+// ============================================================================
+// RELIABLE MP4 VIDEO DOWNLOAD (FRESH SIGNED URL + DIRECT AUTHENTICATED STREAM)
+// ============================================================================
+function buildSafeMp4FileName(title: string | null | undefined): string {
+  const base = (title || 'Yashora_Video')
+    .replace(/[^a-zA-Z0-9 _-]/g, '')
+    .trim()
+    .replace(/\s+/g, '_')
+    .slice(0, 48);
+  return `${base || 'Yashora_Video'}.mp4`;
+}
+
+apiRouter.get('/projects/:id/download-url', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    const projectId = z.string().uuid().parse(req.params.id);
+    const supabase = getSupabaseAdmin();
+
+    const { data: project, error } = await supabase
+      .from('projects')
+      .select('id, title, final_video_storage_path')
+      .eq('id', projectId)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (error) throw new Error(error.message);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+    if (!project.final_video_storage_path) {
+      res.status(404).json({
+        error: 'Rendered MP4 is not available in cloud storage. Tap Re-Render Video to generate a fresh MP4.',
+      });
+      return;
+    }
+
+    const fileName = buildSafeMp4FileName(project.title);
+    const signedUrl = await createSignedStorageUrl(
+      'rendered-videos',
+      project.final_video_storage_path,
+      21600,
+      fileName
+    );
+    if (!signedUrl) {
+      res.status(404).json({
+        error: 'Could not create a download link for this video. Please tap Re-Render Video.',
+      });
+      return;
+    }
+
+    res.json({
+      downloadUrl: signedUrl,
+      streamPath: `/api/projects/${projectId}/download`,
+      fileName,
+      expiresInSeconds: 21600,
+    });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeErrorMessage(err) });
+  }
+});
+
+apiRouter.get('/projects/:id/download', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    const projectId = z.string().uuid().parse(req.params.id);
+    const supabase = getSupabaseAdmin();
+
+    const { data: project, error } = await supabase
+      .from('projects')
+      .select('id, title, final_video_storage_path')
+      .eq('id', projectId)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (error) throw new Error(error.message);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found' });
+      return;
+    }
+    if (!project.final_video_storage_path) {
+      res.status(404).json({
+        error: 'Rendered MP4 is not available in cloud storage. Tap Re-Render Video first.',
+      });
+      return;
+    }
+
+    const { data: blob, error: dlErr } = await supabase.storage
+      .from('rendered-videos')
+      .download(project.final_video_storage_path);
+    if (dlErr || !blob) {
+      res.status(404).json({
+        error: 'Video file could not be fetched from storage. Tap Re-Render Video to regenerate it.',
+      });
+      return;
+    }
+
+    const fileName = buildSafeMp4FileName(project.title);
+    const buffer = Buffer.from(await blob.arrayBuffer());
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.status(200).send(buffer);
+  } catch (err) {
+    res.status(400).json({ error: sanitizeErrorMessage(err) });
+  }
+});
+
+// ============================================================================
+// CUSTOM BACKGROUND MUSIC (MP3 / WAV / M4A) LIBRARY
+// ============================================================================
+apiRouter.get('/music', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    const tracks = await listUserCustomBgmTracks(userId);
+    res.json({ tracks });
+  } catch (err) {
+    res.status(500).json({ error: sanitizeErrorMessage(err) });
+  }
+});
+
+apiRouter.post('/music/upload', sensitiveRateLimiter, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    const body = z
+      .object({
+        name: z.string().min(1).max(80),
+        audioBase64: z.string().min(64).max(12_000_000),
+        mimeType: z.string().max(64).optional(),
+        fileName: z.string().max(120).optional(),
+      })
+      .parse(req.body || {});
+
+    const track = await uploadUserCustomBgmTrack(userId, body);
+    res.status(201).json({ track });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeErrorMessage(err) });
+  }
+});
+
+apiRouter.delete('/music/:id', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getAuthUserId(req);
+    const trackId = z.string().uuid().parse(req.params.id);
+    await deleteUserCustomBgmTrack(userId, trackId);
+    res.json({ deleted: true, id: trackId });
+  } catch (err) {
+    res.status(400).json({ error: sanitizeErrorMessage(err) });
+  }
+});
 
 async function enforceUserJobQuota(userId: string): Promise<void> {
   const supabase = getSupabaseAdmin();

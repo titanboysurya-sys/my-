@@ -36,7 +36,8 @@ data class StudioAppSettings(
     val preferredVoiceMood: String = "auto",
     val preferredVoiceFx: String = "studio_clean",
     val preferredMediaProviders: String = "pexels,pixabay",
-    val lastNotifiedEventId: String = ""
+    val lastNotifiedEventId: String = "",
+    val savedVoiceCastPresetsJson: String = "[]"
 ) {
     companion object {
         private const val PROD_BACKEND_URL = "https://auto-studio-xm5k.onrender.com"
@@ -111,7 +112,8 @@ class StudioPreferencesStore(private val context: Context) {
             preferredVoiceMood = prefs[KEY_VOICE_MOOD]?.ifBlank { "auto" } ?: "auto",
             preferredVoiceFx = prefs[KEY_VOICE_FX]?.ifBlank { "studio_clean" } ?: "studio_clean",
             preferredMediaProviders = prefs[KEY_MEDIA_PROVIDERS] ?: "pexels,pixabay",
-            lastNotifiedEventId = prefs[KEY_LAST_NOTIFIED_ID] ?: ""
+            lastNotifiedEventId = prefs[KEY_LAST_NOTIFIED_ID] ?: "",
+            savedVoiceCastPresetsJson = prefs[KEY_SAVED_VOICE_CAST_PRESETS] ?: "[]"
         )
     }
 
@@ -187,6 +189,12 @@ class StudioPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun saveVoiceCastPresetsJson(json: String) {
+        context.studioDataStore.edit { prefs ->
+            prefs[KEY_SAVED_VOICE_CAST_PRESETS] = json
+        }
+    }
+
     companion object {
         private val KEY_BACKEND_URL = stringPreferencesKey("backend_api_url")
         private val KEY_SUPABASE_URL = stringPreferencesKey("supabase_url")
@@ -207,5 +215,6 @@ class StudioPreferencesStore(private val context: Context) {
         private val KEY_VOICE_FX = stringPreferencesKey("pref_voice_fx")
         private val KEY_MEDIA_PROVIDERS = stringPreferencesKey("pref_media_providers")
         private val KEY_LAST_NOTIFIED_ID = stringPreferencesKey("last_notified_event_id")
+        private val KEY_SAVED_VOICE_CAST_PRESETS = stringPreferencesKey("saved_voice_cast_presets_json")
     }
 }

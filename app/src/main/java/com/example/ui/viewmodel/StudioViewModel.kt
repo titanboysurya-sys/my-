@@ -1,10 +1,12 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import java.net.URLDecoder
+import java.util.UUID
 import com.example.core.database.CachedCredentialEntity
 import com.example.core.database.CachedJobEntity
 import com.example.core.database.CachedNotificationEntity
@@ -13,12 +15,14 @@ import com.example.core.database.CachedYouTubeChannelEntity
 import com.example.core.datastore.StudioAppSettings
 import com.example.core.network.BulkCreateProjectsRequest
 import com.example.core.network.CreateProjectRequest
+import com.example.core.network.CustomBgmTrackDto
 import com.example.core.network.DashboardStatsDto
 import com.example.core.network.HealthResponse
 import com.example.core.network.ProjectDetailResponse
 import com.example.core.network.PublishProjectRequest
 import com.example.core.network.ReplaceSceneMediaRequest
 import com.example.core.network.RerenderProjectRequest
+import com.example.core.network.SavedVoiceCastPresetDto
 import com.example.core.network.SceneMediaSearchRequest
 import com.example.core.network.SceneMediaSearchResponse
 import com.example.core.network.ScheduleDto
@@ -27,9 +31,13 @@ import com.example.core.network.TopicResearchRequest
 import com.example.core.network.TopicSuggestionDto
 import com.example.core.network.UpdateProjectSettingsRequest
 import com.example.core.network.UpdateScheduleRequest
+import com.example.core.network.VoiceCastConfigDto
 import com.example.core.network.YouTubeChannelAnalyticsResponse
 import com.example.core.security.AuthSession
 import com.example.data.StudioRepository
+import com.example.ui.components.deserializeSavedVoiceCastPresets
+import com.example.ui.components.downloadVideoToDownloads
+import com.example.ui.components.serializeSavedVoiceCastPresets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -61,7 +69,11 @@ data class StudioUiState(
     val isGeneratingThumbnails: Boolean = false,
     val isApplyingThumbnail: Boolean = false,
     val youtubeAnalytics: YouTubeChannelAnalyticsResponse? = null,
-    val isLoadingAnalytics: Boolean = false
+    val isLoadingAnalytics: Boolean = false,
+    val customBgmTracks: List<CustomBgmTrackDto> = emptyList(),
+    val isUploadingBgm: Boolean = false,
+    val downloadingProjectId: String? = null,
+    val downloadProgressPercent: Int? = null
 )
 
 class StudioViewModel(
@@ -365,13 +377,152 @@ class StudioViewModel(
     }
 
     fun refreshAllStudioData() {
+        checkBackendHealthSilently()
         refreshDashboard()
         refreshProjects()
         refreshJobs()
         refreshCredentials()
         refreshYouTubeAccounts()
         refreshYouTubeAnalytics()
+        refreshCustomBgmTracks()
         loadAutomationSettings()
+    }
+
+    private fun checkBackendHealthSilently() {
+        viewModelScope.launch {
+            repository.checkBackendHealth()
+                .onSuccess { health ->
+                    _uiState.update { it.copy(healthCheckResult = health) }
+                }
+        }
+    }
+
+    fun downloadProjectVideo(
+        context: Context,
+        projectId: String,
+        title: String,
+        fallbackSignedUrl: String?
+    ) {
+        if (_uiState.value.downloadingProjectId != null) return
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    downloadingProjectId = projectId,
+                    downloadProgressPercent = 0
+                )
+            }
+            val planResult = repository.resolveFreshVideoDownloadPlan(projectId, fallbackSignedUrl)
+            planResult.onFailure { err ->
+                _uiState.update {
+                    it.copy(downloadingProjectId = null, downloadProgressPercent = null)
+                }
+                showError(err.message ?: "Could not resolve fresh MP4 download link.")
+                return@launch
+            }
+            val plan = planResult.getOrThrow()
+            val saveResult = downloadVideoToDownloads(
+                context = appContext,
+                videoUrl = plan.primaryUrl,
+                title = title,
+                fallbackStreamUrl = plan.fallbackStreamUrl,
+                authBearerToken = plan.authBearerToken,
+                onProgress = { pct ->
+                    _uiState.update { state ->
+                        if (state.downloadingProjectId == projectId) {
+                            state.copy(downloadProgressPercent = pct)
+                        } else state
+                    }
+                }
+            )
+            _uiState.update {
+                it.copy(downloadingProjectId = null, downloadProgressPercent = null)
+            }
+            saveResult.onSuccess { savedLocation ->
+                showInfo("Video saved to $savedLocation")
+            }.onFailure { err ->
+                showError(
+                    err.message ?: "Could not save MP4. Check internet connection or tap Re-Render Video."
+                )
+            }
+        }
+    }
+
+    fun refreshCustomBgmTracks() {
+        viewModelScope.launch {
+            repository.getCustomBgmTracks()
+                .onSuccess { tracks ->
+                    _uiState.update { it.copy(customBgmTracks = tracks) }
+                }
+        }
+    }
+
+    fun uploadCustomBgmTrack(
+        name: String,
+        audioBase64: String,
+        mimeType: String?,
+        fileName: String?,
+        onUploaded: (CustomBgmTrackDto) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isUploadingBgm = true) }
+            repository.uploadCustomBgmTrack(name, audioBase64, mimeType, fileName)
+                .onSuccess { track ->
+                    _uiState.update { state ->
+                        val updated = listOf(track) + state.customBgmTracks.filterNot { it.id == track.id }
+                        state.copy(isUploadingBgm = false, customBgmTracks = updated)
+                    }
+                    showInfo("Uploaded custom music \"${track.name}\" — ready to mix into your videos!")
+                    onUploaded(track)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(isUploadingBgm = false) }
+                    showError(err.message ?: "Could not upload custom music track")
+                }
+        }
+    }
+
+    fun deleteCustomBgmTrack(trackId: String) {
+        viewModelScope.launch {
+            repository.deleteCustomBgmTrack(trackId)
+                .onSuccess {
+                    _uiState.update { state ->
+                        state.copy(customBgmTracks = state.customBgmTracks.filterNot { it.id == trackId })
+                    }
+                    showInfo("Removed custom music track")
+                }
+                .onFailure { err ->
+                    showError(err.message ?: "Could not delete custom music track")
+                }
+        }
+    }
+
+    fun saveVoiceCastPreset(name: String, cast: VoiceCastConfigDto) {
+        val cleanName = name.trim().take(36)
+        if (cleanName.isBlank()) {
+            showError("Enter a preset name before saving.")
+            return
+        }
+        viewModelScope.launch {
+            val existing = deserializeSavedVoiceCastPresets(appSettings.value.savedVoiceCastPresetsJson)
+            val newPreset = SavedVoiceCastPresetDto(
+                id = UUID.randomUUID().toString(),
+                name = cleanName,
+                cast = cast.copy(enabled = true)
+            )
+            val merged = (listOf(newPreset) + existing.filterNot { it.name.equals(cleanName, ignoreCase = true) }).take(12)
+            repository.saveVoiceCastPresetsJson(serializeSavedVoiceCastPresets(merged))
+            showInfo("Saved Voice Cast preset \"$cleanName\"")
+        }
+    }
+
+    fun deleteVoiceCastPreset(presetId: String) {
+        viewModelScope.launch {
+            val existing = deserializeSavedVoiceCastPresets(appSettings.value.savedVoiceCastPresetsJson)
+            val updated = existing.filterNot { it.id == presetId }
+            repository.saveVoiceCastPresetsJson(serializeSavedVoiceCastPresets(updated))
+            showInfo("Removed Voice Cast preset")
+        }
     }
 
     fun refreshDashboard() {

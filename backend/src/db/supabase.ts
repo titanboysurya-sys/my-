@@ -109,18 +109,21 @@ export async function uploadToStorageWithAutoBucket(params: {
 }
 
 /**
- * Generates a short-lived signed URL for private Supabase Storage objects.
+ * Generates a signed URL for private Supabase Storage objects (default 6 hours so downloads
+ * and previews don't expire mid-session). Optionally sets Content-Disposition attachment filename.
  */
 export async function createSignedStorageUrl(
   bucket: string,
   storagePath: string | null | undefined,
-  expiresInSeconds = 3600
+  expiresInSeconds = 21600,
+  downloadFileName?: string
 ): Promise<string | null> {
   if (!storagePath) return null;
   const supabase = getSupabaseAdmin();
+  const options = downloadFileName ? { download: downloadFileName } : undefined;
   const { data, error } = await supabase.storage
     .from(bucket)
-    .createSignedUrl(storagePath, expiresInSeconds);
+    .createSignedUrl(storagePath, expiresInSeconds, options);
   if (error || !data?.signedUrl) {
     return null;
   }

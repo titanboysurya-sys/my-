@@ -18,11 +18,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
@@ -34,8 +38,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,12 +51,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.core.network.SavedVoiceCastPresetDto
 import com.example.core.network.VoiceCastConfigDto
 import com.example.core.network.VoiceCastMemberDto
 import com.example.ui.theme.PipelineCyan
+import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.StudioAmber
 import com.example.ui.theme.StudioEmerald
 import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import java.util.UUID
 
 private val SPEAKER_ROLE_OPTIONS = listOf(
     "narrator" to "Narrator",
@@ -95,6 +107,11 @@ private val SCRIPT_WORD_SPLIT_REGEX = Regex("""\s+""")
 
 private val voiceCastMoshi by lazy { Moshi.Builder().build() }
 private val voiceCastJsonAdapter by lazy { voiceCastMoshi.adapter(VoiceCastConfigDto::class.java) }
+private val savedCastPresetsAdapter by lazy {
+    voiceCastMoshi.adapter<List<SavedVoiceCastPresetDto>>(
+        Types.newParameterizedType(List::class.java, SavedVoiceCastPresetDto::class.java)
+    )
+}
 
 fun serializeVoiceCastToJson(cast: VoiceCastConfigDto): String =
     runCatching { voiceCastJsonAdapter.toJson(cast) }.getOrDefault("")
@@ -103,6 +120,14 @@ fun deserializeVoiceCastFromJson(json: String?): VoiceCastConfigDto? =
     json?.takeIf { it.isNotBlank() }?.let {
         runCatching { voiceCastJsonAdapter.fromJson(it) }.getOrNull()
     }
+
+fun deserializeSavedVoiceCastPresets(json: String?): List<SavedVoiceCastPresetDto> =
+    json?.takeIf { it.isNotBlank() }?.let {
+        runCatching { savedCastPresetsAdapter.fromJson(it) }.getOrNull()
+    }.orEmpty()
+
+fun serializeSavedVoiceCastPresets(presets: List<SavedVoiceCastPresetDto>): String =
+    runCatching { savedCastPresetsAdapter.toJson(presets.take(12)) }.getOrDefault("[]")
 
 /**
  * Counts purely spoken words across both single-voice and multi-speaker scripts,
@@ -223,35 +248,39 @@ private fun parseColorDot(roleType: String, hexOverride: String?): Color {
 fun defaultFamilyStoryCast(enabled: Boolean = true): VoiceCastConfigDto = VoiceCastConfigDto(
     enabled = enabled,
     pauseBetweenSpeakersMs = 320,
-    colorCodeSubtitles = false,
+    colorCodeSubtitles = true,
     members = listOf(
         VoiceCastMemberDto(
             speaker = "Narrator",
             aliases = listOf("Storyteller", "कथावाचक"),
             voiceId = "Charon",
             roleType = "narrator",
-            mood = "cinematic_story"
+            mood = "cinematic",
+            subtitleColor = defaultSubtitleColorHex("narrator")
         ),
         VoiceCastMemberDto(
             speaker = "Husband",
             aliases = listOf("Pati", "पति", "Man", "Papa"),
             voiceId = "Puck",
             roleType = "male",
-            mood = "auto"
+            mood = "auto",
+            subtitleColor = defaultSubtitleColorHex("male")
         ),
         VoiceCastMemberDto(
             speaker = "Wife",
             aliases = listOf("Patni", "पत्नी", "Woman", "Maa"),
             voiceId = "Aoede",
             roleType = "female",
-            mood = "warm_emotional"
+            mood = "emotional",
+            subtitleColor = defaultSubtitleColorHex("female")
         ),
         VoiceCastMemberDto(
             speaker = "Child",
             aliases = listOf("Kid", "Baccha", "बच्चा", "Beta", "Beti"),
             voiceId = "Leda",
             roleType = "child",
-            mood = "cheerful_upbeat"
+            mood = "energetic",
+            subtitleColor = defaultSubtitleColorHex("child")
         )
     )
 )
@@ -259,28 +288,31 @@ fun defaultFamilyStoryCast(enabled: Boolean = true): VoiceCastConfigDto = VoiceC
 fun defaultHorrorSuspenseCast(enabled: Boolean = true): VoiceCastConfigDto = VoiceCastConfigDto(
     enabled = enabled,
     pauseBetweenSpeakersMs = 420,
-    colorCodeSubtitles = false,
+    colorCodeSubtitles = true,
     members = listOf(
         VoiceCastMemberDto(
             speaker = "Narrator",
             aliases = listOf("Storyteller", "कथावाचक"),
             voiceId = "Enceladus",
             roleType = "narrator",
-            mood = "horror_whisper"
+            mood = "suspense",
+            subtitleColor = defaultSubtitleColorHex("narrator")
         ),
         VoiceCastMemberDto(
             speaker = "Lead",
             aliases = listOf("Girl", "Woman", "Wife"),
             voiceId = "Kore",
             roleType = "female",
-            mood = "dramatic_intense"
+            mood = "emotional",
+            subtitleColor = defaultSubtitleColorHex("female")
         ),
         VoiceCastMemberDto(
             speaker = "Shadow",
             aliases = listOf("Ghost", "Villain", "Bhoot"),
             voiceId = "Alnilam",
             roleType = "villain",
-            mood = "horror_whisper"
+            mood = "suspense",
+            subtitleColor = defaultSubtitleColorHex("villain")
         )
     )
 )
@@ -288,35 +320,39 @@ fun defaultHorrorSuspenseCast(enabled: Boolean = true): VoiceCastConfigDto = Voi
 fun defaultKidsMoralCast(enabled: Boolean = true): VoiceCastConfigDto = VoiceCastConfigDto(
     enabled = enabled,
     pauseBetweenSpeakersMs = 300,
-    colorCodeSubtitles = false,
+    colorCodeSubtitles = true,
     members = listOf(
         VoiceCastMemberDto(
             speaker = "Narrator",
             aliases = listOf("Storyteller"),
             voiceId = "Achird",
             roleType = "narrator",
-            mood = "cheerful_upbeat"
+            mood = "energetic",
+            subtitleColor = defaultSubtitleColorHex("narrator")
         ),
         VoiceCastMemberDto(
             speaker = "Child",
             aliases = listOf("Kid", "Baccha", "Chintu"),
             voiceId = "Leda",
             roleType = "child",
-            mood = "cheerful_upbeat"
+            mood = "energetic",
+            subtitleColor = defaultSubtitleColorHex("child")
         ),
         VoiceCastMemberDto(
             speaker = "Mother",
             aliases = listOf("Maa", "Mom", "Wife"),
             voiceId = "Vindemiatrix",
             roleType = "female",
-            mood = "warm_emotional"
+            mood = "emotional",
+            subtitleColor = defaultSubtitleColorHex("female")
         ),
         VoiceCastMemberDto(
             speaker = "Dada",
             aliases = listOf("Grandpa", "Elder", "Baba"),
             voiceId = "Rasalgethi",
             roleType = "elder",
-            mood = "calm_authoritative"
+            mood = "spiritual",
+            subtitleColor = defaultSubtitleColorHex("elder")
         )
     )
 )
@@ -376,10 +412,51 @@ fun StoryVoiceCastSection(
     playingVoiceId: String? = null,
     onStopPreview: (() -> Unit)? = null,
     seriesLockBadge: Boolean = false,
+    savedPresets: List<SavedVoiceCastPresetDto> = emptyList(),
+    onSaveCastPreset: ((name: String, cast: VoiceCastConfigDto) -> Unit)? = null,
+    onDeleteCastPreset: ((presetId: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val activeMembers = if (voiceCast.members.isEmpty()) defaultFamilyStoryCast(enabled = false).members else voiceCast.members
     val availableVoices = if (voices.isEmpty()) STUDIO_VOICE_OPTIONS else voices
+    var showSavePresetDialog by remember { mutableStateOf(false) }
+    var presetNameInput by remember { mutableStateOf("") }
+
+    if (showSavePresetDialog && onSaveCastPreset != null) {
+        AlertDialog(
+            onDismissRequest = { showSavePresetDialog = false },
+            title = { Text("Save Story Cast Preset") },
+            text = {
+                OutlinedTextField(
+                    value = presetNameInput,
+                    onValueChange = { presetNameInput = it },
+                    label = { Text("Preset Name (e.g. Horror Family Cast)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("save_cast_preset_name_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val clean = presetNameInput.trim().ifBlank { "My Story Cast (${activeMembers.size})" }
+                        onSaveCastPreset(clean, voiceCast.copy(enabled = true, members = activeMembers))
+                        presetNameInput = ""
+                        showSavePresetDialog = false
+                    },
+                    modifier = Modifier.testTag("confirm_save_cast_preset_button")
+                ) {
+                    Text("Save Preset")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSavePresetDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -483,6 +560,55 @@ fun StoryVoiceCastSection(
                     label = { Text("Kids Moral (4)") },
                     modifier = Modifier.testTag("cast_preset_kids")
                 )
+                if (onSaveCastPreset != null) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { showSavePresetDialog = true },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.BookmarkAdd,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text("Save Current Cast") },
+                        modifier = Modifier.testTag("save_current_cast_preset_chip")
+                    )
+                }
+            }
+
+            if (savedPresets.isNotEmpty()) {
+                Text("Your Saved Cast Presets", style = MaterialTheme.typography.labelMedium, color = PipelineCyan)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    savedPresets.forEach { saved ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { onVoiceCastChange(saved.cast.copy(enabled = true)) },
+                            label = { Text("${saved.name} (${saved.cast.members.size})") },
+                            trailingIcon = if (onDeleteCastPreset != null) {
+                                {
+                                    IconButton(
+                                        onClick = { onDeleteCastPreset(saved.id) },
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .testTag("delete_saved_cast_${saved.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Delete ${saved.name}",
+                                            tint = SignalCrimson,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                            } else null,
+                            modifier = Modifier.testTag("load_saved_cast_${saved.id}")
+                        )
+                    }
+                }
             }
 
             Text("Pause Between Speakers", style = MaterialTheme.typography.labelMedium)

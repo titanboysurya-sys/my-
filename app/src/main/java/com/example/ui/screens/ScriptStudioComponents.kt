@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.network.SavedVoiceCastPresetDto
 import com.example.core.network.ScriptStudioMessageDto
 import com.example.core.network.ScriptStudioSessionDto
 import com.example.core.network.VoiceCastConfigDto
@@ -82,6 +83,7 @@ internal fun ScriptStudioSettingsPanel(
     voiceCast: VoiceCastConfigDto,
     characterBible: String,
     voices: List<StudioVoiceOption>,
+    savedVoiceCastPresets: List<SavedVoiceCastPresetDto> = emptyList(),
     previewingVoiceId: String?,
     playingVoiceId: String?,
     onSetProvider: (String) -> Unit,
@@ -90,6 +92,8 @@ internal fun ScriptStudioSettingsPanel(
     onSetDuration: (Int) -> Unit,
     onSetVoiceCast: (VoiceCastConfigDto) -> Unit,
     onSetCharacterBible: (String) -> Unit,
+    onSaveVoiceCastPreset: (name: String, cast: VoiceCastConfigDto) -> Unit = { _, _ -> },
+    onDeleteVoiceCastPreset: (String) -> Unit = {},
     onPreviewCastMember: (voiceId: String, roleType: String, mood: String, speed: Double) -> Unit,
     onStopVoicePreview: () -> Unit,
     onOpenApiKeys: () -> Unit
@@ -183,7 +187,10 @@ internal fun ScriptStudioSettingsPanel(
                 previewingVoiceId = previewingVoiceId,
                 playingVoiceId = playingVoiceId,
                 onStopPreview = onStopVoicePreview,
-                seriesLockBadge = true
+                seriesLockBadge = true,
+                savedPresets = savedVoiceCastPresets,
+                onSaveCastPreset = onSaveVoiceCastPreset,
+                onDeleteCastPreset = onDeleteVoiceCastPreset
             )
 
             OutlinedTextField(

@@ -8,6 +8,8 @@ import com.squareup.moshi.JsonClass
 data class HealthResponse(
     val status: String = "unknown",
     val service: String = "",
+    val apiVersion: String = "",
+    val capabilities: List<String> = emptyList(),
     val supabaseConfigured: Boolean = false,
     val encryptionConfigured: Boolean = false,
     val youtubeOAuthConfigured: Boolean = false
@@ -312,6 +314,7 @@ data class CreateProjectRequest(
     val musicVolume: Double = 0.16,
     val sfxVolume: Double = 1.0,
     val duckingEnabled: Boolean = true,
+    val customBgmTrackId: String? = null,
     val voiceCast: VoiceCastConfigDto? = null
 )
 
@@ -366,6 +369,7 @@ data class BulkCreateProjectsRequest(
     val musicVolume: Double = 0.16,
     val sfxVolume: Double = 1.0,
     val duckingEnabled: Boolean = true,
+    val customBgmTrackId: String? = null,
     val voiceCast: VoiceCastConfigDto? = null
 )
 
@@ -517,6 +521,7 @@ data class UpdateProjectSettingsRequest(
     val musicVolume: Double? = null,
     val sfxVolume: Double? = null,
     val duckingEnabled: Boolean? = null,
+    val customBgmTrackId: String? = null,
     val voiceCast: VoiceCastConfigDto? = null
 )
 
@@ -844,4 +849,49 @@ data class SendScriptStudioMessageResponse(
     val session: ScriptStudioSessionDto,
     val assistantMessage: ScriptStudioMessageDto,
     val providerUsed: String = ""
+)
+
+// --- Reliable MP4 Download & Custom BGM Library ---
+@JsonClass(generateAdapter = true)
+data class ProjectDownloadUrlResponse(
+    val downloadUrl: String = "",
+    val streamPath: String = "",
+    val fileName: String = "",
+    val expiresInSeconds: Int = 21600
+)
+
+@JsonClass(generateAdapter = true)
+data class CustomBgmTrackDto(
+    val id: String = "",
+    val name: String = "",
+    val storagePath: String = "",
+    val mimeType: String = "audio/mpeg",
+    val ext: String = "mp3",
+    val sizeBytes: Long = 0L,
+    val createdAt: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class CustomBgmListResponse(
+    val tracks: List<CustomBgmTrackDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class UploadCustomBgmRequest(
+    val name: String,
+    val audioBase64: String,
+    val mimeType: String? = null,
+    val fileName: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class UploadCustomBgmResponse(
+    val track: CustomBgmTrackDto
+)
+
+@JsonClass(generateAdapter = true)
+data class SavedVoiceCastPresetDto(
+    val id: String = "",
+    val name: String = "",
+    val cast: VoiceCastConfigDto = VoiceCastConfigDto()
 )

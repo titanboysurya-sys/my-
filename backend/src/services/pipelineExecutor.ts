@@ -45,6 +45,7 @@ import {
   generateTransitionSfxAssets,
   normalizeBgmMood,
 } from './soundDesignService.js';
+import { resolveUserCustomBgmTrack } from './customBgmService.js';
 import {
   normalizeVoiceFx,
   normalizeVoiceMood,
@@ -1453,12 +1454,30 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
     const musicCfg = (project.music_config || {}) as {
       enabled?: boolean;
       track_id?: string | null;
+      custom_track_id?: string | null;
       music_volume?: number;
       narration_volume?: number;
       sfx_volume?: number;
       ducking_enabled?: boolean;
     };
-    if (musicCfg.enabled && musicCfg.track_id) {
+    if (musicCfg.custom_track_id) {
+      const customTrack = await resolveUserCustomBgmTrack(job.user_id, musicCfg.custom_track_id).catch(
+        () => null
+      );
+      if (customTrack?.storagePath && customTrack.storagePath.startsWith(`${job.user_id}/`)) {
+        const { data: musicBlob } = await supabase.storage
+          .from('music-tracks')
+          .download(customTrack.storagePath);
+        if (musicBlob) {
+          const safeExt = ['mp3', 'wav', 'm4a', 'aac', 'ogg'].includes(customTrack.ext)
+            ? customTrack.ext
+            : 'mp3';
+          localMusicPath = resolveConfinedPath(workDir, `custom_bgm.${safeExt}`);
+          await fs.writeFile(localMusicPath, Buffer.from(await musicBlob.arrayBuffer()));
+        }
+      }
+    }
+    if (!localMusicPath && musicCfg.enabled && musicCfg.track_id) {
       const { data: track } = await supabase
         .from('background_music_tracks')
         .select('storage_path')
@@ -1470,7 +1489,9 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
           .from('music-tracks')
           .download(track.storage_path);
         if (musicBlob) {
-          localMusicPath = resolveConfinedPath(workDir, 'bg_music.mp3');
+          const rawExt = path.extname(track.storage_path).replace(/^\./, '').toLowerCase();
+          const safeExt = ['mp3', 'wav', 'm4a', 'aac', 'ogg'].includes(rawExt) ? rawExt : 'mp3';
+          localMusicPath = resolveConfinedPath(workDir, `bg_music.${safeExt}`);
           await fs.writeFile(localMusicPath, Buffer.from(await musicBlob.arrayBuffer()));
         }
       }
@@ -1616,6 +1637,14 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         narrationText: latestScript.narration_text || latestScript.script_text,
         references,
       });
+      seo = {
+        ...seo,
+        description: appendAutoYoutubeChapters(
+          seo.description || '',
+          colorCodedClips,
+          rendered.durationSec
+        ),
+      };
       markStageDone('generating_metadata');
     }
 
@@ -1914,3 +1943,55 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
     await fs.rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
+
+function formatChapterTimestamp(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+/**
+ * Automatically appends clean YouTube Timestamp Chapters (starting at 00:00) for longer
+ * videos (>= 90s with >= 3 scenes) so viewers and YouTube Search can jump between key beats.
+ */
+export function appendAutoYoutubeChapters(
+  baseDescription: string,
+  clips: TimelineSceneClip[],
+  totalDurationSec: number
+): string {
+  const trimmed = baseDescription.trim();
+  if (totalDurationSec < 90 || clips.length < 3 || /\b00:00\b/.test(trimmed)) {
+    return trimmed;
+  }
+
+  const targetChapters = Math.min(8, Math.max(4, Math.round(totalDurationSec / 55)));
+  const step = Math.max(1, Math.floor(clips.length / targetChapters));
+  const chapters: Array<{ sec: number; label: string }> = [];
+  let elapsed = 0;
+
+  for (let i = 0; i < clips.length; i++) {
+    const clip = clips[i];
+    const shouldInclude = i === 0 || (i % step === 0 && elapsed - (chapters[chapters.length - 1]?.sec ?? -99) >= 15);
+    if (shouldInclude && chapters.length < targetChapters) {
+      const cleanLine = sanitizeSubtitleDisplayText(clip.subtitleText || '')
+        .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const words = cleanLine.split(' ').filter(Boolean).slice(0, 6).join(' ');
+      const label = i === 0 ? (words || 'Introduction') : (words || `Part ${chapters.length + 1}`);
+      chapters.push({ sec: i === 0 ? 0 : Math.round(elapsed), label });
+    }
+    elapsed += Math.max(0.5, Number(clip.durationSec || 0));
+  }
+
+  if (chapters.length < 3) return trimmed;
+  const block = ['Chapters:', ...chapters.map((c) => `${formatChapterTimestamp(c.sec)} ${c.label}`)].join('\n');
+  const combined = trimmed ? `${trimmed}\n\n${block}` : block;
+  return combined.slice(0, 4800);
+}
+

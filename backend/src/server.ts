@@ -36,6 +36,7 @@ export function createApp() {
   );
 
   app.use('/api/projects/:id/scenes/:sceneId/replace-media', express.json({ limit: '16mb' }));
+  app.use('/api/music/upload', express.json({ limit: '14mb' }));
   app.use(express.json({ limit: '2mb' }));
   app.use(apiRateLimiter);
 
@@ -45,6 +46,14 @@ export function createApp() {
     res.json({
       status: 'ok',
       service: 'autotube-studio-api',
+      apiVersion: '2.4.0',
+      capabilities: [
+        'script_studio',
+        'multi_speaker_cast',
+        'custom_bgm',
+        'project_download_stream',
+        'subtitle_studio_2',
+      ],
       timestamp: new Date().toISOString(),
       supabaseConfigured: Boolean(config.supabaseUrl && config.supabaseServiceRoleKey),
       encryptionConfigured: Boolean(config.credentialEncryptionKeyHex),

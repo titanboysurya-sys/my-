@@ -136,12 +136,17 @@ import {
   trimAudioDeadAir,
 } from '../src/services/whisperAlignService.js';
 import {
+  appendAutoYoutubeChapters,
   computeRetryBackoffSeconds,
   isPermanentError,
   reconcileClipsSubtitleCoverage,
   resolvePipelineScriptFromCustomInput,
   shouldSkipStage,
 } from '../src/services/pipelineExecutor.js';
+import {
+  normalizeCustomBgmTracks,
+  resolveAllowedAudioFormat,
+} from '../src/services/customBgmService.js';
 import {
   buildScheduleSlotIdempotencyKey,
   computeNextScheduledSlotIso,
@@ -2739,6 +2744,67 @@ test('Multi-Speaker Story Cast (3-6 voices: Narrator, Husband, Wife, Child) + Se
   assert.equal(restoredSessions[0].voiceCast?.enabled, true);
   assert.equal(restoredSessions[0].voiceCast?.members.length, 4);
   assert.ok(restoredSessions[0].characterBible?.includes('blue kurta'));
+});
+
+test('Custom BGM format/tenant validation and automatic YouTube timestamp chapters work cleanly', () => {
+  assert.deepEqual(resolveAllowedAudioFormat('audio/mpeg', 'epic.mp3'), {
+    ext: 'mp3',
+    canonicalMime: 'audio/mpeg',
+  });
+  assert.deepEqual(resolveAllowedAudioFormat('application/octet-stream', 'horror_theme.wav'), {
+    ext: 'wav',
+    canonicalMime: 'audio/wav',
+  });
+  assert.equal(resolveAllowedAudioFormat('application/x-msdownload', 'evil.exe'), null);
+
+  const normalized = normalizeCustomBgmTracks(
+    [
+      {
+        id: 't1',
+        name: 'Suspense Theme',
+        storagePath: 'user-a/t1.mp3',
+        mimeType: 'audio/mpeg',
+        ext: 'mp3',
+        sizeBytes: 120000,
+        createdAt: '2026-12-10T01:00:00.000Z',
+      },
+      {
+        id: 't2',
+        name: 'Foreign User Track',
+        storagePath: 'user-b/t2.mp3',
+        mimeType: 'audio/mpeg',
+        ext: 'mp3',
+        sizeBytes: 90000,
+        createdAt: '2026-12-10T02:00:00.000Z',
+      },
+    ],
+    'user-a'
+  );
+  assert.equal(normalized.length, 1, 'Tracks belonging to another user path must be filtered out');
+  assert.equal(normalized[0].id, 't1');
+
+  const shortDesc = appendAutoYoutubeChapters(
+    'Short reel description',
+    [
+      { sceneNumber: 1, localMediaPath: 'a.png', mediaType: 'image', durationSec: 20, subtitleText: 'Hook line', transition: 'fade' },
+      { sceneNumber: 2, localMediaPath: 'b.png', mediaType: 'image', durationSec: 20, subtitleText: 'Body line', transition: 'fade' },
+      { sceneNumber: 3, localMediaPath: 'c.png', mediaType: 'image', durationSec: 20, subtitleText: 'Outro line', transition: 'fade' },
+    ],
+    60
+  );
+  assert.equal(shortDesc, 'Short reel description', 'Shorts under 90s should not append chapters');
+
+  const longClips = Array.from({ length: 10 }, (_, idx) => ({
+    sceneNumber: idx + 1,
+    localMediaPath: `s${idx + 1}.png`,
+    mediaType: 'image' as const,
+    durationSec: 20,
+    subtitleText: `Chapter beat ${idx + 1} unfolds clearly in this story`,
+    transition: 'fade',
+  }));
+  const longDesc = appendAutoYoutubeChapters('Full story summary', longClips, 200);
+  assert.ok(longDesc.includes('Chapters:\n00:00 '), 'Long videos must start chapters at 00:00');
+  assert.ok(longDesc.includes('01:00 ') || longDesc.includes('00:40 '), 'Chapters must format MM:SS timestamps');
 });
 
 

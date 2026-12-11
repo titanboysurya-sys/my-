@@ -148,6 +148,7 @@ internal fun ProjectVideoPreviewCard(
     project: ProjectDto,
     videoUrl: String,
     isDownloading: Boolean = false,
+    downloadProgressPercent: Int? = null,
     onDownload: () -> Unit,
     onShare: () -> Unit
 ) {
@@ -194,7 +195,12 @@ internal fun ProjectVideoPreviewCard(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Saving MP4...", fontWeight = FontWeight.SemiBold)
+                        val label = if (downloadProgressPercent != null && downloadProgressPercent > 0) {
+                            "Saving $downloadProgressPercent%..."
+                        } else {
+                            "Saving to Gallery..."
+                        }
+                        Text(label, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     } else {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))

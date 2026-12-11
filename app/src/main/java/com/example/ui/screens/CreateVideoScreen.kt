@@ -43,7 +43,10 @@ import com.example.core.database.CachedYouTubeChannelEntity
 import com.example.core.datastore.StudioAppSettings
 import com.example.core.network.BulkCreateProjectsRequest
 import com.example.core.network.CreateProjectRequest
+import com.example.core.network.CustomBgmTrackDto
+import com.example.core.network.SavedVoiceCastPresetDto
 import com.example.core.network.TopicResearchRequest
+import com.example.core.network.VoiceCastConfigDto
 import com.example.ui.components.BrandingAndMixerSection
 import com.example.ui.components.StoryVoiceCastSection
 import com.example.ui.components.StudioSectionHeader
@@ -95,6 +98,7 @@ fun CreateVideoScreen(
     uiState: StudioUiState,
     voiceState: VoiceSettingsUiState,
     channels: List<CachedYouTubeChannelEntity> = emptyList(),
+    savedVoiceCastPresets: List<SavedVoiceCastPresetDto> = emptyList(),
     onResearchTopics: (TopicResearchRequest) -> Unit,
     onSelectVoice: (String) -> Unit,
     onSetVoiceProvider: (String) -> Unit,
@@ -109,6 +113,11 @@ fun CreateVideoScreen(
     pendingScriptTransfer: ScriptDraftTransfer? = null,
     onConsumeScriptTransfer: () -> Unit = {},
     onToggleDefaultWatermark: (Boolean) -> Unit = {},
+    onUploadCustomBgm: (name: String, audioBase64: String, mimeType: String, fileName: String, onUploaded: (CustomBgmTrackDto) -> Unit) -> Unit = { _, _, _, _, _ -> },
+    onDeleteCustomBgm: (String) -> Unit = {},
+    onSaveVoiceCastPreset: (name: String, cast: VoiceCastConfigDto) -> Unit = { _, _ -> },
+    onDeleteVoiceCastPreset: (String) -> Unit = {},
+    onNotifyUser: (message: String, isError: Boolean) -> Unit = { _, _ -> },
     onGenerateVideo: (CreateProjectRequest) -> Unit,
     onGenerateBulkSeries: (BulkCreateProjectsRequest) -> Unit = {}
 ) {
@@ -138,6 +147,7 @@ fun CreateVideoScreen(
     var visionVerify by rememberSaveable { mutableStateOf(true) }
     var editingPace by rememberSaveable { mutableStateOf("viral_fast") }
     var bgmMood by rememberSaveable { mutableStateOf("auto") }
+    var selectedCustomBgmTrackId by rememberSaveable { mutableStateOf<String?>(null) }
     var sfxEnabled by rememberSaveable { mutableStateOf(true) }
     var colorGrade by rememberSaveable { mutableStateOf("vibrant") }
     var whisperSync by rememberSaveable { mutableStateOf(true) }
@@ -410,6 +420,9 @@ fun CreateVideoScreen(
                     playingVoiceId = voiceState.playingVoiceId,
                     onStopPreview = onStopVoicePreview,
                     seriesLockBadge = scriptMode == "bulk",
+                    savedPresets = savedVoiceCastPresets,
+                    onSaveCastPreset = onSaveVoiceCastPreset,
+                    onDeleteCastPreset = onDeleteVoiceCastPreset,
                     modifier = Modifier.padding(16.dp)
                 )
             }
@@ -434,6 +447,7 @@ fun CreateVideoScreen(
                     onFontChange = { selectedSubtitleFont = it },
                     onScriptModeChange = { selectedSubtitleScriptMode = it },
                     onKeywordEmphasisChange = { keywordEmphasis = it },
+                    voiceCast = voiceCast,
                     modifier = Modifier.padding(16.dp)
                 )
             }
@@ -479,6 +493,20 @@ fun CreateVideoScreen(
                     showHookStyleSelector = true,
                     hookStyle = hookStyle,
                     onHookStyleChange = { hookStyle = it },
+                    customBgmTracks = uiState.customBgmTracks,
+                    selectedCustomBgmTrackId = selectedCustomBgmTrackId,
+                    isUploadingBgm = uiState.isUploadingBgm,
+                    onSelectCustomBgmTrack = { selectedCustomBgmTrackId = it },
+                    onUploadCustomBgm = { name, base64, mime, fname ->
+                        onUploadCustomBgm(name, base64, mime, fname) { uploaded ->
+                            selectedCustomBgmTrackId = uploaded.id
+                        }
+                    },
+                    onDeleteCustomBgm = { trackId ->
+                        if (selectedCustomBgmTrackId == trackId) selectedCustomBgmTrackId = null
+                        onDeleteCustomBgm(trackId)
+                    },
+                    onCustomBgmError = { msg -> onNotifyUser(msg, true) },
                     modifier = Modifier.padding(16.dp)
                 )
             }
@@ -621,6 +649,7 @@ fun CreateVideoScreen(
                                 mediaSourceMode = "all",
                                 editingPace = editingPace,
                                 bgmMood = bgmMood,
+                                customBgmTrackId = selectedCustomBgmTrackId,
                                 sfxEnabled = sfxEnabled,
                                 colorGrade = colorGrade,
                                 whisperSync = whisperSync,
@@ -702,6 +731,7 @@ fun CreateVideoScreen(
                             startImmediately = true,
                             editingPace = editingPace,
                             bgmMood = bgmMood,
+                            customBgmTrackId = selectedCustomBgmTrackId,
                             sfxEnabled = sfxEnabled,
                             colorGrade = colorGrade,
                             whisperSync = whisperSync,

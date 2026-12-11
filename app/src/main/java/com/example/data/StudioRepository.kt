@@ -20,6 +20,8 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.example.core.network.CreateProjectRequest
 import com.example.core.network.CreateProjectResponse
+import com.example.core.network.CustomBgmTrackDto
+import com.example.core.network.UploadCustomBgmRequest
 import com.example.core.network.CredentialInputRequest
 import com.example.core.network.DashboardResponse
 import com.example.core.network.DynamicBackendClient
@@ -865,6 +867,118 @@ class StudioRepository(
         val resp = client.backendApi().sendScriptStudioMessage(sessionId, request)
         database.scriptSessionDao().upsert(resp.session.toEntity(uid))
         resp
+    }
+
+    // --- Reliable Fresh Video Download Plan (Fresh Signed URL + Authenticated Stream Fallback) ---
+    data class VideoDownloadPlan(
+        val primaryUrl: String,
+        val fallbackStreamUrl: String?,
+        val authBearerToken: String?
+    )
+
+    suspend fun resolveFreshVideoDownloadPlan(
+        projectId: String,
+        fallbackSignedUrl: String?
+    ): Result<VideoDownloadPlan> = withContext(Dispatchers.IO) {
+        val token = sessionStore.currentSession()?.accessToken?.takeIf { it.isNotBlank() }
+        val baseUrl = prefsStore.currentSettings().backendApiUrl.trim().trimEnd('/')
+        val streamFallback = if (baseUrl.startsWith("https://") || baseUrl.startsWith("http://")) {
+            "$baseUrl/api/projects/$projectId/download"
+        } else null
+
+        // 1) Try dedicated fresh download-url endpoint (6h TTL + attachment disposition)
+        val freshFromEndpoint = runCatching {
+            client.backendApi().getProjectDownloadUrl(projectId).downloadUrl
+        }.getOrNull()?.takeIf { it.startsWith("http", ignoreCase = true) }
+
+        if (!freshFromEndpoint.isNullOrBlank()) {
+            return@withContext Result.success(
+                VideoDownloadPlan(
+                    primaryUrl = freshFromEndpoint,
+                    fallbackStreamUrl = streamFallback,
+                    authBearerToken = token
+                )
+            )
+        }
+
+        // 2) Fallback: refresh project detail to get a newly minted video_signed_url (works on older Render deploys too!)
+        val freshFromDetail = runCatching {
+            val detail = client.backendApi().getProjectDetail(projectId)
+            val freshUrl = detail.project.videoSignedUrl
+            if (!freshUrl.isNullOrBlank()) {
+                val uid = sessionStore.currentSession()?.userId
+                if (uid != null) {
+                    database.projectDao().upsertAll(
+                        listOf(
+                            CachedProjectEntity(
+                                id = detail.project.id,
+                                userId = uid,
+                                title = detail.project.title,
+                                topic = detail.project.topic,
+                                niche = detail.project.niche,
+                                language = detail.project.language,
+                                format = detail.project.format,
+                                durationSeconds = detail.project.durationSeconds,
+                                qualityPreset = detail.project.qualityPreset,
+                                status = detail.project.status,
+                                thumbnailUrl = detail.project.thumbnailSignedUrl,
+                                videoUrl = freshUrl,
+                                createdAt = detail.project.createdAt
+                            )
+                        )
+                    )
+                }
+            }
+            freshUrl
+        }.getOrNull()?.takeIf { it.startsWith("http", ignoreCase = true) }
+
+        val resolvedPrimary = freshFromDetail
+            ?: fallbackSignedUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
+            ?: streamFallback
+
+        if (resolvedPrimary.isNullOrBlank()) {
+            return@withContext Result.failure(
+                Exception("Rendered MP4 link is missing. Open the project and tap Re-Render Video.")
+            )
+        }
+
+        Result.success(
+            VideoDownloadPlan(
+                primaryUrl = resolvedPrimary,
+                fallbackStreamUrl = if (resolvedPrimary == streamFallback) null else streamFallback,
+                authBearerToken = token
+            )
+        )
+    }
+
+    // --- Custom BGM Audio Library ---
+    suspend fun getCustomBgmTracks(): Result<List<CustomBgmTrackDto>> = safeApiCall {
+        client.backendApi().getCustomBgmTracks().tracks
+    }
+
+    suspend fun uploadCustomBgmTrack(
+        name: String,
+        audioBase64: String,
+        mimeType: String?,
+        fileName: String?
+    ): Result<CustomBgmTrackDto> = safeApiCall {
+        client.backendApi().uploadCustomBgmTrack(
+            UploadCustomBgmRequest(
+                name = name,
+                audioBase64 = audioBase64,
+                mimeType = mimeType,
+                fileName = fileName
+            )
+        ).track
+    }
+
+    suspend fun deleteCustomBgmTrack(trackId: String): Result<Unit> = safeApiCall {
+        client.backendApi().deleteCustomBgmTrack(trackId)
+        Unit
+    }
+
+    suspend fun saveVoiceCastPresetsJson(json: String) {
+        prefsStore.saveVoiceCastPresetsJson(json)
     }
 
     private fun ScriptStudioSessionDto.toEntity(uid: String) = CachedScriptSessionEntity(

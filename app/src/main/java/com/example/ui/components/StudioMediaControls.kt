@@ -4,14 +4,19 @@ import android.app.DownloadManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import com.example.core.network.CustomBgmTrackDto
+import com.example.core.network.VoiceCastConfigDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import androidx.compose.foundation.BorderStroke
@@ -571,6 +576,7 @@ fun SubtitleStyleSelectorSection(
     onFontChange: (String) -> Unit = {},
     onScriptModeChange: (String) -> Unit = {},
     onKeywordEmphasisChange: (Boolean) -> Unit = {},
+    voiceCast: VoiceCastConfigDto? = null,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -607,6 +613,15 @@ fun SubtitleStyleSelectorSection(
         }
 
         if (enabled) {
+            LiveSubtitlePreviewStage(
+                selectedPreset = selectedPreset,
+                selectedPosition = selectedPosition,
+                selectedFont = selectedFont,
+                selectedScriptMode = selectedScriptMode,
+                keywordEmphasis = keywordEmphasis,
+                voiceCast = voiceCast
+            )
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 STUDIO_SUBTITLE_PRESETS.forEach { preset ->
                     val isSelected = selectedPreset.equals(preset.id, ignoreCase = true)
@@ -956,6 +971,13 @@ fun ViralProductionControlsSection(
     showHookStyleSelector: Boolean = false,
     hookStyle: String = "viral_retention",
     onHookStyleChange: ((String) -> Unit)? = null,
+    customBgmTracks: List<CustomBgmTrackDto> = emptyList(),
+    selectedCustomBgmTrackId: String? = null,
+    isUploadingBgm: Boolean = false,
+    onSelectCustomBgmTrack: ((String?) -> Unit)? = null,
+    onUploadCustomBgm: ((name: String, audioBase64: String, mimeType: String, fileName: String) -> Unit)? = null,
+    onDeleteCustomBgm: ((String) -> Unit)? = null,
+    onCustomBgmError: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -1024,12 +1046,27 @@ fun ViralProductionControlsSection(
                 "none" to "Off"
             ).forEach { (id, label) ->
                 FilterChip(
-                    selected = bgmMood == id,
-                    onClick = { onBgmMoodChange(id) },
+                    selected = bgmMood == id && selectedCustomBgmTrackId.isNullOrBlank(),
+                    onClick = {
+                        onSelectCustomBgmTrack?.invoke(null)
+                        onBgmMoodChange(id)
+                    },
                     label = { Text(label) },
                     modifier = Modifier.testTag("viral_bgm_$id")
                 )
             }
+        }
+
+        if (onSelectCustomBgmTrack != null && onUploadCustomBgm != null && onDeleteCustomBgm != null) {
+            CustomBgmLibraryCard(
+                tracks = customBgmTracks,
+                selectedTrackId = selectedCustomBgmTrackId,
+                isUploading = isUploadingBgm,
+                onSelectTrack = onSelectCustomBgmTrack,
+                onUploadTrack = onUploadCustomBgm,
+                onDeleteTrack = onDeleteCustomBgm,
+                onError = { msg -> onCustomBgmError?.invoke(msg) }
+            )
         }
 
         // Color Grading Preset
@@ -1158,10 +1195,12 @@ fun parseCustomMediaLinks(raw: String): List<String> =
 
 private val mp4DownloadClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
+        .connectTimeout(35, TimeUnit.SECONDS)
+        .readTimeout(300, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
         .build()
 }
 
@@ -1176,94 +1215,197 @@ private fun sanitizeDownloadFileName(title: String): String {
 }
 
 /**
- * Reliable, Play-Policy-compliant MP4 download into the device's Downloads folder.
- * Uses OkHttp -> MediaStore.Downloads on Android 10+ (API 29+, zero storage permissions,
- * bypasses OEM DownloadManager freezes/notification SecurityExceptions), with automatic
- * fallback to DownloadManager and system browser on older Android versions.
+ * Reliable, Play-Policy-compliant MP4 download directly into Phone Gallery (Movies/AutoTube Studio)
+ * with automatic fallback to Downloads folder and authenticated cloud stream fallback if a signed
+ * storage URL expired or was blocked by mobile carrier/firewall. Never reports false success.
  */
 suspend fun downloadVideoToDownloads(
     context: Context,
     videoUrl: String,
-    title: String
+    title: String,
+    fallbackStreamUrl: String? = null,
+    authBearerToken: String? = null,
+    onProgress: ((Int) -> Unit)? = null
 ): Result<String> = withContext(Dispatchers.IO) {
-    val cleanUrl = videoUrl.trim()
-    val uri = runCatching { Uri.parse(cleanUrl) }.getOrNull()
-    val scheme = uri?.scheme?.lowercase()
-    if (uri == null || (scheme != "https" && scheme != "http")) {
-        return@withContext Result.failure(IllegalArgumentException("Invalid video download link. Refresh the project and retry."))
+    val candidates = buildList {
+        val primary = videoUrl.trim()
+        if (primary.startsWith("https://", ignoreCase = true) || primary.startsWith("http://", ignoreCase = true)) {
+            add(primary to false)
+        }
+        val stream = fallbackStreamUrl?.trim()
+        if (!stream.isNullOrBlank() &&
+            (stream.startsWith("https://", ignoreCase = true) || stream.startsWith("http://", ignoreCase = true)) &&
+            stream != primary
+        ) {
+            add(stream to true)
+        }
+    }
+
+    if (candidates.isEmpty()) {
+        return@withContext Result.failure(
+            IllegalArgumentException("Video download link is missing. Tap Refresh or Re-Render Video.")
+        )
     }
 
     val fileName = sanitizeDownloadFileName(title)
+    val attemptErrors = mutableListOf<String>()
 
-    // Primary path: Android 10+ MediaStore.Downloads via OkHttp (works on Xiaomi, Vivo, Oppo, Samsung, Pixel)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val directResult = runCatching {
-            val request = Request.Builder()
-                .url(cleanUrl)
-                .header("Accept", "video/mp4,*/*")
-                .build()
-            mp4DownloadClient.newCall(request).execute().use { response ->
+    for ((candidateUrl, needsAuth) in candidates) {
+        val attemptResult = runCatching {
+            val reqBuilder = Request.Builder()
+                .url(candidateUrl)
+                .header("Accept", "video/mp4,application/octet-stream,*/*")
+            if (needsAuth && !authBearerToken.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer $authBearerToken")
+            }
+
+            mp4DownloadClient.newCall(reqBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) {
-                    val hint = if (response.code == 400 || response.code == 403 || response.code == 404) {
-                        "Video link expired (HTTP ${response.code}). Tap Refresh and retry."
-                    } else {
-                        "Server returned HTTP ${response.code}."
+                    val hint = when (response.code) {
+                        400, 403 -> "Video link expired (HTTP ${response.code})."
+                        404 -> "Video file not found on server (HTTP 404). Tap Re-Render Video."
+                        else -> "Server returned HTTP ${response.code}."
                     }
                     throw IOException(hint)
                 }
-                val body = response.body ?: throw IOException("Empty video response from server.")
-                val resolver = context.contentResolver
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                    put(MediaStore.Downloads.IS_PENDING, 1)
-                }
-                val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: throw IOException("Could not create file in Downloads folder.")
-                try {
-                    resolver.openOutputStream(itemUri)?.use { out ->
-                        body.byteStream().use { input ->
-                            input.copyTo(out, bufferSize = 32 * 1024)
-                        }
-                    } ?: throw IOException("Could not open Downloads output stream.")
 
-                    val completeValues = ContentValues().apply {
-                        put(MediaStore.Downloads.IS_PENDING, 0)
-                    }
-                    resolver.update(itemUri, completeValues, null, null)
-                    fileName
-                } catch (err: Throwable) {
-                    runCatching { resolver.delete(itemUri, null, null) }
-                    throw err
+                val contentType = response.header("Content-Type")?.lowercase().orEmpty()
+                if (contentType.contains("text/html") || contentType.contains("application/json")) {
+                    throw IOException("Server returned an error page instead of MP4 video.")
                 }
+
+                val body = response.body ?: throw IOException("Empty video response from server.")
+                val totalBytes = body.contentLength()
+                val savedLocation = saveStreamToDeviceMedia(
+                    context = context,
+                    fileName = fileName,
+                    inputStream = body.byteStream(),
+                    totalBytes = totalBytes,
+                    onProgress = onProgress
+                )
+                savedLocation
             }
         }
-        if (directResult.isSuccess) return@withContext directResult
+
+        if (attemptResult.isSuccess) {
+            return@withContext attemptResult
+        }
+        attemptErrors.add(attemptResult.exceptionOrNull()?.message ?: "Download error")
     }
 
-    // Fallback 1: System DownloadManager (try public Downloads, then app-scoped ExternalFilesDir)
-    val dmOk = downloadVideoWithManager(context, cleanUrl, title)
-    if (dmOk) {
-        return@withContext Result.success(fileName)
-    }
+    Result.failure(
+        IOException(
+            attemptErrors.firstOrNull()
+                ?: "Could not download MP4. Check internet connection, tap Refresh, and retry."
+        )
+    )
+}
 
-    // Fallback 2: Hand off directly to system browser so download never hits a dead end
-    val openedBrowser = withContext(Dispatchers.Main) {
-        runCatching {
-            context.startActivity(
-                Intent(Intent.ACTION_VIEW, uri).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+private fun saveStreamToDeviceMedia(
+    context: Context,
+    fileName: String,
+    inputStream: java.io.InputStream,
+    totalBytes: Long,
+    onProgress: ((Int) -> Unit)?
+): String {
+    fun copyWithProgress(out: java.io.OutputStream): Long {
+        val buffer = ByteArray(32 * 1024)
+        var bytesCopied = 0L
+        var lastPct = -1
+        inputStream.use { input ->
+            out.use { output ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    output.write(buffer, 0, read)
+                    bytesCopied += read
+                    if (totalBytes > 0 && onProgress != null) {
+                        val pct = ((bytesCopied * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onProgress(pct)
+                        }
+                    }
                 }
-            )
-            true
-        }.getOrDefault(false)
-    }
-    if (openedBrowser) {
-        return@withContext Result.success("Opened in browser for download")
+                output.flush()
+            }
+        }
+        if (bytesCopied < 4096L) {
+            throw IOException("Downloaded file is incomplete ($bytesCopied bytes). Please retry.")
+        }
+        onProgress?.invoke(100)
+        return bytesCopied
     }
 
-    Result.failure(IOException("Could not download MP4. Tap Refresh to renew the video link and retry."))
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val resolver = context.contentResolver
+
+        // Target 1: MediaStore.Video -> Movies/AutoTube Studio (shows immediately in Phone Gallery & Photos!)
+        val galleryValues = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/AutoTube Studio")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val galleryUri = runCatching {
+            resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, galleryValues)
+        }.getOrNull()
+
+        if (galleryUri != null) {
+            try {
+                val out = resolver.openOutputStream(galleryUri)
+                    ?: throw IOException("Could not open Gallery video stream.")
+                copyWithProgress(out)
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                }
+                resolver.update(galleryUri, doneValues, null, null)
+                return "Gallery (Movies/AutoTube Studio/$fileName)"
+            } catch (err: Throwable) {
+                runCatching { resolver.delete(galleryUri, null, null) }
+                throw err
+            }
+        }
+
+        // Target 2: MediaStore.Downloads -> Downloads folder
+        val dlValues = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val dlUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, dlValues)
+            ?: throw IOException("Could not create video file in Gallery or Downloads folder.")
+        try {
+            val out = resolver.openOutputStream(dlUri)
+                ?: throw IOException("Could not open Downloads output stream.")
+            copyWithProgress(out)
+            val doneValues = ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }
+            resolver.update(dlUri, doneValues, null, null)
+            return "Downloads/$fileName"
+        } catch (err: Throwable) {
+            runCatching { resolver.delete(dlUri, null, null) }
+            throw err
+        }
+    }
+
+    // Android 9 and below (API <= 28): app-scoped external Movies folder (Play Policy compliant, no storage permission)
+    val moviesDir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
+        ?: context.filesDir
+    if (!moviesDir.exists()) moviesDir.mkdirs()
+    val outFile = File(moviesDir, fileName)
+    try {
+        copyWithProgress(FileOutputStream(outFile))
+        runCatching {
+            MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf("video/mp4"), null)
+        }
+        return "Movies/$fileName"
+    } catch (err: Throwable) {
+        runCatching { outFile.delete() }
+        throw err
+    }
 }
 
 /**

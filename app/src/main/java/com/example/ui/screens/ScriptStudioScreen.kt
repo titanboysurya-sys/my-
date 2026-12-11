@@ -60,6 +60,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.network.SavedVoiceCastPresetDto
 import com.example.core.network.VoiceCastConfigDto
 import com.example.ui.components.STUDIO_VOICE_OPTIONS
 import com.example.ui.components.StudioBannerMessage
@@ -93,6 +94,7 @@ private val STARTER_SCRIPT_IDEAS = listOf(
 fun ScriptStudioScreen(
     uiState: ScriptStudioUiState,
     voices: List<StudioVoiceOption> = STUDIO_VOICE_OPTIONS,
+    savedVoiceCastPresets: List<SavedVoiceCastPresetDto> = emptyList(),
     previewingVoiceId: String? = null,
     playingVoiceId: String? = null,
     onSelectSession: (String) -> Unit,
@@ -105,6 +107,8 @@ fun ScriptStudioScreen(
     onSetDuration: (Int) -> Unit,
     onSetVoiceCast: (VoiceCastConfigDto) -> Unit = {},
     onSetCharacterBible: (String) -> Unit = {},
+    onSaveVoiceCastPreset: (name: String, cast: VoiceCastConfigDto) -> Unit = { _, _ -> },
+    onDeleteVoiceCastPreset: (String) -> Unit = {},
     onPreviewCastMember: (voiceId: String, roleType: String, mood: String, speed: Double) -> Unit = { _, _, _, _ -> },
     onStopVoicePreview: () -> Unit = {},
     onSaveManualScript: (title: String, script: String) -> Unit,
@@ -287,6 +291,7 @@ fun ScriptStudioScreen(
                     voiceCast = uiState.voiceCast,
                     characterBible = uiState.characterBible,
                     voices = voices,
+                    savedVoiceCastPresets = savedVoiceCastPresets,
                     previewingVoiceId = previewingVoiceId,
                     playingVoiceId = playingVoiceId,
                     onSetProvider = onSetProvider,
@@ -295,6 +300,8 @@ fun ScriptStudioScreen(
                     onSetDuration = onSetDuration,
                     onSetVoiceCast = onSetVoiceCast,
                     onSetCharacterBible = onSetCharacterBible,
+                    onSaveVoiceCastPreset = onSaveVoiceCastPreset,
+                    onDeleteVoiceCastPreset = onDeleteVoiceCastPreset,
                     onPreviewCastMember = onPreviewCastMember,
                     onStopVoicePreview = onStopVoicePreview,
                     onOpenApiKeys = onOpenApiKeys

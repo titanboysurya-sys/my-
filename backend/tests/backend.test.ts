@@ -14,13 +14,17 @@ import {
   FallbackAIProvider,
   computeScenePlanTargets,
   enforceMicroBeatScenePacing,
+  generateAndVerifyScriptWithAI,
   generateSceneBreakdownWithAI,
   generateScriptWithAI,
   groupBeatsIntoPlanningChunks,
+  isFactualHistoricalNiche,
   resolveLanguageMeta,
+  shouldUseChronologicalTrueStoryBlueprint,
   splitScriptIntoSemanticBeats,
   targetWordRangeForDuration,
   verifySceneVisualMatchesWithAI,
+  verifyScriptAccuracyAndCompletenessWithAI,
   type AIProviderClient,
 } from '../src/services/aiProvider.js';
 import {
@@ -138,6 +142,7 @@ import {
 import {
   appendAutoYoutubeChapters,
   computeRetryBackoffSeconds,
+  evaluateScriptPreVideoGate,
   isPermanentError,
   reconcileClipsSubtitleCoverage,
   resolvePipelineScriptFromCustomInput,
@@ -150,6 +155,7 @@ import {
 import {
   buildScheduleSlotIdempotencyKey,
   computeNextScheduledSlotIso,
+  resolveAutomationHookStyle,
 } from '../src/scheduler.js';
 
 const execFileAsync = promisify(execFile);
@@ -2806,6 +2812,170 @@ test('Custom BGM format/tenant validation and automatic YouTube timestamp chapte
   assert.ok(longDesc.includes('Chapters:\n00:00 '), 'Long videos must start chapters at 00:00');
   assert.ok(longDesc.includes('01:00 ') || longDesc.includes('00:40 '), 'Chapters must format MM:SS timestamps');
 });
+
+test('Wikipedia URL guard allowlist and historical true-story blueprint resolution work accurately', () => {
+  assert.doesNotThrow(() =>
+    assertSafeExternalUrl('https://en.wikipedia.org/api/rest_v1/page/summary/Jessica_McClure', 'rss')
+  );
+  assert.doesNotThrow(() =>
+    assertSafeExternalUrl('https://hi.wikipedia.org/w/api.php?action=query&list=search&srsearch=1987', 'rss')
+  );
+  assert.throws(() => assertSafeExternalUrl('https://127.0.0.1/api/rest_v1/page/summary/Test', 'rss'));
+
+  assert.equal(isFactualHistoricalNiche('History', 'documentary'), true);
+  assert.equal(isFactualHistoricalNiche('Comedy', 'skit'), false);
+
+  assert.equal(
+    shouldUseChronologicalTrueStoryBlueprint({ niche: 'History', contentStyle: 'documentary', hookStyle: 'viral_retention' }),
+    true
+  );
+  assert.equal(
+    shouldUseChronologicalTrueStoryBlueprint({ niche: 'Comedy', contentStyle: 'skit', hookStyle: 'story_arc' }),
+    true
+  );
+  assert.equal(
+    shouldUseChronologicalTrueStoryBlueprint({ niche: 'History', contentStyle: 'documentary', hookStyle: 'standard' }),
+    false
+  );
+
+  assert.equal(resolveAutomationHookStyle(undefined, 'History', 'documentary'), 'story_arc');
+  assert.equal(resolveAutomationHookStyle(undefined, 'Facts', 'documentary'), 'story_arc');
+  assert.equal(resolveAutomationHookStyle(undefined, 'Comedy', 'skit'), 'viral_retention');
+  assert.equal(resolveAutomationHookStyle('viral_retention', 'History', 'documentary'), 'viral_retention');
+});
+
+test('Script accuracy verification fails closed when incomplete, auto-retries with feedback, and blocks video until verified', async () => {
+  let genCalls = 0;
+  let verifyCalls = 0;
+  const capturedPrompts: string[] = [];
+
+  const mockAi: AIProviderClient = {
+    name: 'mock-verifier',
+    async generateJson<T>(systemPrompt: string, userPrompt: string): Promise<T> {
+      if (systemPrompt.includes('historical fact-checker')) {
+        verifyCalls++;
+        if (verifyCalls === 1) {
+          return {
+            factCheckPassed: false,
+            storyCompletePassed: false,
+            clarityPassed: true,
+            hasExactDatePlaceWhoOutcome: false,
+            confidenceScore: 68,
+            issues: ['Missing exact year (1987), place (Texas), and clear final rescue outcome.'],
+            correctedFactsNote: 'In October 1987 in Midland, Texas, 18-month-old Jessica McClure fell into a well and was rescued alive after 58 hours.',
+          } as T;
+        }
+        return {
+          factCheckPassed: true,
+          storyCompletePassed: true,
+          clarityPassed: true,
+          hasExactDatePlaceWhoOutcome: true,
+          confidenceScore: 98,
+          issues: [],
+          correctedFactsNote: '',
+        } as T;
+      }
+
+      genCalls++;
+      capturedPrompts.push(userPrompt);
+      if (genCalls === 1) {
+        return {
+          titleIdea: 'कुएँ में गिरी बच्ची',
+          hook: 'सोचिए एक बच्ची कुएँ में गिर गई!',
+          voiceoverScript: '[[[VOICEOVER_SCRIPT_START]]]\nएक बार एक बच्ची बहुत गहरे कुएँ में गिर गई और सभी लोग बहुत परेशान हो गए थे। यह कहानी बहुत डरावनी थी और हर कोई देख रहा था कि आगे क्या होगा।\n[[[VOICEOVER_SCRIPT_END]]]',
+          narrationText: 'एक बार एक बच्ची बहुत गहरे कुएँ में गिर गई और सभी लोग बहुत परेशान हो गए थे। यह कहानी बहुत डरावनी थी और हर कोई देख रहा था कि आगे क्या होगा।',
+          ending: 'यह कहानी बहुत कुछ सिखाती है।',
+          callToAction: 'चैनल सब्सक्राइब करें।',
+        } as T;
+      }
+
+      return {
+        titleIdea: '58 घंटे बाद सुरक्षित निकली जेसिका',
+        hook: '58 घंटे तक कुएँ में फँसी रही मासूम बच्ची!',
+        voiceoverScript: '[[[VOICEOVER_SCRIPT_START]]]\n58 घंटे तक कुएँ में फँसी रही मासूम बच्ची! 1987 में अमेरिका के टेक्सास में जेसिका मैकक्ल्योर एक संकरे कुएँ में गिर गई। रेस्क्यू टीम ने बगल में दूसरा गड्ढा खोदा और 58 घंटे बाद जेसिका को सुरक्षित बाहर निकाल लिया! यह घटना दिखाती है कि उम्मीद कभी नहीं छोड़नी चाहिए।\n[[[VOICEOVER_SCRIPT_END]]]',
+        narrationText: '58 घंटे तक कुएँ में फँसी रही मासूम बच्ची! 1987 में अमेरिका के टेक्सास में जेसिका मैकक्ल्योर एक संकरे कुएँ में गिर गई। रेस्क्यू टीम ने बगल में दूसरा गड्ढा खोदा और 58 घंटे बाद जेसिका को सुरक्षित बाहर निकाल लिया! यह घटना दिखाती है कि उम्मीद कभी नहीं छोड़नी चाहिए।',
+        ending: 'उम्मीद और हिम्मत कभी नहीं छोड़नी चाहिए।',
+        callToAction: 'अगर आप वहाँ होते तो क्या दुआ करते?',
+      } as T;
+    },
+  };
+
+  const result = await generateAndVerifyScriptWithAI(mockAi, {
+    topic: '1987 Baby Jessica Well Rescue',
+    niche: 'History',
+    language: 'hi',
+    contentStyle: 'documentary',
+    durationSeconds: 60,
+    hookStyle: 'story_arc',
+    maxAttempts: 3,
+    fetchGrounding: false,
+  });
+
+  assert.equal(genCalls, 2);
+  assert.equal(verifyCalls, 2);
+  assert.equal(result.verification.verified, true);
+  assert.equal(result.verification.confidenceScore, 98);
+  assert.equal(result.verification.attemptsUsed, 2);
+  assert.ok(
+    capturedPrompts[1].includes('Missing exact year (1987)'),
+    'Second attempt must feed exact verifier feedback into the script writer'
+  );
+
+  // Hard pre-video gate must BLOCK video rendering when unverified
+  const failClosedAudit = await verifyScriptAccuracyAndCompletenessWithAI(
+    {
+      name: 'failing-verifier',
+      async generateJson<T>(): Promise<T> {
+        return {
+          factCheckPassed: false,
+          storyCompletePassed: true,
+          clarityPassed: true,
+          hasExactDatePlaceWhoOutcome: false,
+          confidenceScore: 72,
+          issues: ['Year mismatch detected'],
+          correctedFactsNote: 'Verify exact historical year before rendering.',
+        } as T;
+      },
+    },
+    {
+      topic: '1987 Baby Jessica Well Rescue',
+      niche: 'History',
+      language: 'hi',
+      contentStyle: 'documentary',
+      narrationText: 'एक बार एक बच्ची कुएँ में गिर गई और बहुत देर बाद बचा ली गई क्योंकि सबने कोशिश की।',
+    }
+  );
+  assert.equal(failClosedAudit.verified, false);
+
+  const blockedUnverified = evaluateScriptPreVideoGate({
+    verification: failClosedAudit,
+    strictScriptGate: true,
+    requireScriptApproval: false,
+    autoProduce: true,
+  });
+  assert.equal(blockedUnverified.canProceedToVideo, false);
+  assert.equal(blockedUnverified.reason, 'held_unverified');
+
+  // Must also pause before video if user requested pre-video script approval even when verified
+  const blockedApproval = evaluateScriptPreVideoGate({
+    verification: result.verification,
+    strictScriptGate: true,
+    requireScriptApproval: true,
+    autoProduce: true,
+  });
+  assert.equal(blockedApproval.canProceedToVideo, false);
+  assert.equal(blockedApproval.reason, 'manual_approval_requested');
+
+  const allowedAuto = evaluateScriptPreVideoGate({
+    verification: result.verification,
+    strictScriptGate: true,
+    requireScriptApproval: false,
+    autoProduce: true,
+  });
+  assert.equal(allowedAuto.canProceedToVideo, true);
+  assert.equal(allowedAuto.reason, 'verified_auto');
+});
+
 
 
 

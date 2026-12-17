@@ -1095,14 +1095,14 @@ fun ViralProductionControlsSection(
         }
 
         if (showHookStyleSelector && onHookStyleChange != null) {
-            Text("Script Retention Formula", style = MaterialTheme.typography.labelLarge)
+            Text("Script Narrative Formula", style = MaterialTheme.typography.labelLarge)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 listOf(
-                    "viral_retention" to "Hook + Twist + Loop",
-                    "story_arc" to "Story Arc",
+                    "story_arc" to "True Story / History (Recommended)",
+                    "viral_retention" to "Fast Viral Hook",
                     "standard" to "Standard"
                 ).forEach { (id, label) ->
                     FilterChip(
@@ -1113,6 +1113,14 @@ fun ViralProductionControlsSection(
                     )
                 }
             }
+            Text(
+                text = if (hookStyle == "story_arc")
+                    "Chronological flow: Hook -> Exact Year & Place -> Incident -> Struggle -> Exact Outcome -> Moral & Question"
+                else
+                    "High-pace retention hook while keeping facts and story outcome complete",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         // Sound Effects Toggle

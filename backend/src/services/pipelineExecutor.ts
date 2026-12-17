@@ -5,13 +5,14 @@ import { getSupabaseAdmin, uploadToStorageWithAutoBucket } from '../db/supabase.
 import { resolveConfinedPath } from '../security/urlGuard.js';
 import {
   createAIProviderForUser,
+  generateAndVerifyScriptWithAI,
   generateSceneBreakdownWithAI,
-  generateScriptWithAI,
   generateSeoMetadataWithAI,
   researchTopicsWithAI,
   verifySceneVisualMatchesWithAI,
   type GeneratedSeoMetadata,
   type ResearchReference,
+  type ScriptVerificationResult,
 } from './aiProvider.js';
 import {
   downloadAndPersistMedia,
@@ -290,6 +291,49 @@ async function updateJobStage(
   await supabase.from('projects').update({ status: stage }).eq('id', projectId);
 }
 
+export interface ScriptPreVideoGateDecision {
+  canProceedToVideo: boolean;
+  reason: 'verified_auto' | 'held_unverified' | 'manual_approval_requested';
+  statusMessage: string;
+}
+
+/**
+ * Hard pre-video gate ("jab tak sahi script na bane tab tak video na bane"):
+ * Blocks Stage 3-8 (scenes, media, TTS voice, rendering) unless the script is both
+ * verified accurate/complete (when strictScriptGate=true) AND autoProduce is permitted.
+ */
+export function evaluateScriptPreVideoGate(params: {
+  verification: ScriptVerificationResult;
+  strictScriptGate: boolean;
+  requireScriptApproval: boolean;
+  autoProduce: boolean;
+}): ScriptPreVideoGateDecision {
+  if (params.strictScriptGate && !params.verification.verified) {
+    const firstIssue = params.verification.issues[0]
+      ? ` (${params.verification.issues[0].slice(0, 90)})`
+      : '';
+    return {
+      canProceedToVideo: false,
+      reason: 'held_unverified',
+      statusMessage: `Script held before video creation (${params.verification.confidenceScore}% confidence)${firstIssue} — review & approve to render.`,
+    };
+  }
+
+  if (params.requireScriptApproval || !params.autoProduce) {
+    return {
+      canProceedToVideo: false,
+      reason: 'manual_approval_requested',
+      statusMessage: `Verified script ready (${params.verification.confidenceScore}% accuracy) — review & approve to start video creation.`,
+    };
+  }
+
+  return {
+    canProceedToVideo: true,
+    reason: 'verified_auto',
+    statusMessage: `Verified script passed (${params.verification.confidenceScore}% confidence) — starting scene & video production.`,
+  };
+}
+
 /**
  * Executes a persistent, stage-resumable automated video creation job end-to-end.
  * Temporary files are isolated per job and always deleted in `finally`.
@@ -361,6 +405,10 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       subtitle_script_mode?: string;
       keyword_emphasis?: boolean;
       series_context?: string | null;
+      strict_script_gate?: boolean;
+      require_script_approval?: boolean;
+      preferred_topics?: string[];
+      avoided_topics?: string[];
     };
 
     const editingPace = normalizeEditingPace(
@@ -385,6 +433,8 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
     const whisperSyncEnabled = uploadCfgTop.whisper_sync !== false;
     const hookStyle = uploadCfgTop.hook_style || 'viral_retention';
     const hookBannerEnabled = uploadCfgTop.hook_banner !== false;
+    const strictScriptGate = uploadCfgTop.strict_script_gate !== false;
+    const requireScriptApproval = Boolean(uploadCfgTop.require_script_approval);
     const characterBible =
       typeof uploadCfgTop.character_bible === 'string' && uploadCfgTop.character_bible.trim()
         ? uploadCfgTop.character_bible.trim()
@@ -541,8 +591,38 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
     // STAGE 1: Topic Research
     // =========================================================================
     if (!shouldSkipStage(completedStages, 'researching')) {
-      await updateJobStage(job.id, project.id, 'researching', 8, 'Researching verified topic & references', completedStages);
+      await updateJobStage(job.id, project.id, 'researching', 8, 'Researching verified topic & historical references', completedStages);
       if (!resolvedTopic || resolvedTopic.toLowerCase() === 'auto') {
+        const [{ data: recentProjects }, { data: scheduleRow }] = await Promise.all([
+          supabase
+            .from('projects')
+            .select('topic, title')
+            .eq('user_id', job.user_id)
+            .neq('id', project.id)
+            .order('created_at', { ascending: false })
+            .limit(15),
+          supabase
+            .from('schedules')
+            .select('preferences')
+            .eq('user_id', job.user_id)
+            .maybeSingle(),
+        ]);
+
+        const schedPrefs = (scheduleRow?.preferences || {}) as Record<string, unknown>;
+        const preferredTopics = Array.isArray(uploadCfgTop.preferred_topics) && uploadCfgTop.preferred_topics.length > 0
+          ? uploadCfgTop.preferred_topics
+          : Array.isArray(schedPrefs.topic_preferences)
+            ? schedPrefs.topic_preferences.map(String).filter(Boolean)
+            : [];
+        const avoidedTopics = Array.isArray(uploadCfgTop.avoided_topics) && uploadCfgTop.avoided_topics.length > 0
+          ? uploadCfgTop.avoided_topics
+          : Array.isArray(schedPrefs.avoided_topics)
+            ? schedPrefs.avoided_topics.map(String).filter(Boolean)
+            : [];
+        const recentTopics = (recentProjects || [])
+          .map((p) => String(p.topic || p.title || '').trim())
+          .filter((t) => t && t.toLowerCase() !== 'auto' && !t.startsWith('Auto '));
+
         const researched = await researchTopicsWithAI(ai, {
           niche: project.niche,
           language: project.language,
@@ -551,15 +631,22 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
           durationSeconds: project.duration_seconds,
           topicType: project.topic_type || 'evergreen',
           count: 1,
+          preferredTopics,
+          avoidedTopics,
+          recentTopics,
         });
         const top = researched.suggestions[0];
-        resolvedTopic = top?.topic || `Fascinating ${project.niche} insights`;
+        resolvedTopic = top?.topic || `Fascinating ${project.niche} story`;
         references = top?.references?.length ? top.references : researched.verifiedReferences;
+        const shouldReplaceAutoTitle =
+          !project.title ||
+          project.title.startsWith('Auto Scheduled') ||
+          /^Auto\s+.+\s+(Video|\()/i.test(project.title);
         await supabase
           .from('projects')
           .update({
             topic: resolvedTopic,
-            title: project.title === 'Auto Scheduled Video' ? resolvedTopic : project.title,
+            title: shouldReplaceAutoTitle ? resolvedTopic.slice(0, 95) : project.title,
             research_references: references,
           })
           .eq('id', project.id);
@@ -568,7 +655,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
     }
 
     // =========================================================================
-    // STAGE 2: Script Generation (reuses existing approved script on retry)
+    // STAGE 2: Script Generation & 100% Accuracy Gate
     // =========================================================================
     let { data: latestScript } = await supabase
       .from('scripts')
@@ -628,13 +715,16 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
           job.id,
           project.id,
           'generating_script',
-          18,
+          16,
           isMultiSpeakerActive
-            ? `Writing multi-speaker story script (${voiceCast?.members.length} voices)`
-            : 'Writing high-retention viral narration script',
+            ? `Writing & verifying multi-speaker story script (${voiceCast?.members.length} voices)`
+            : strictScriptGate
+              ? 'Writing chronological story & verifying 100% factual accuracy before video'
+              : 'Writing high-retention narration script',
           completedStages
         );
-        const generated = await generateScriptWithAI(ai, {
+
+        const verifiedResult = await generateAndVerifyScriptWithAI(ai, {
           topic: resolvedTopic,
           niche: project.niche,
           language: project.language,
@@ -644,7 +734,44 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
           references,
           voiceCast,
           seriesContext,
+          maxAttempts: strictScriptGate ? 3 : 1,
         });
+
+        const generated = verifiedResult.script;
+        const verification = verifiedResult.verification;
+        references = verifiedResult.references;
+
+        const gateDecision = evaluateScriptPreVideoGate({
+          verification,
+          strictScriptGate,
+          requireScriptApproval,
+          autoProduce: Boolean(project.auto_produce),
+        });
+
+        const nextUploadCfg = {
+          ...(project.upload_config || {}),
+          script_verification: {
+            verified: verification.verified,
+            confidence_score: verification.confidenceScore,
+            fact_check_passed: verification.factCheckPassed,
+            story_complete_passed: verification.storyCompletePassed,
+            clarity_passed: verification.clarityPassed,
+            has_exact_date_place_who_outcome: verification.hasExactDatePlaceWhoOutcome,
+            issues: verification.issues,
+            corrected_facts_note: verification.correctedFactsNote,
+            attempts_used: verification.attemptsUsed,
+            held_reason: gateDecision.canProceedToVideo ? null : gateDecision.reason,
+            checked_at: new Date().toISOString(),
+          },
+        };
+
+        await supabase
+          .from('projects')
+          .update({
+            research_references: references,
+            upload_config: nextUploadCfg,
+          })
+          .eq('id', project.id);
 
         const nextVersion = (latestScript?.version || 0) + 1;
         const { data: savedScript, error: scriptErr } = await supabase
@@ -660,7 +787,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
             ending: generated.ending,
             call_to_action: generated.callToAction,
             word_count: generated.wordCount,
-            approved: Boolean(project.auto_produce),
+            approved: gateDecision.canProceedToVideo,
           })
           .select('*')
           .single();
@@ -675,19 +802,28 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
           userId: job.user_id,
           projectId: project.id,
           jobId: job.id,
-          eventType: 'script_completed',
-          title: 'Script ready',
-          body: `Generated ${generated.wordCount}-word script for "${generated.titleIdea}".`,
+          eventType:
+            gateDecision.reason === 'held_unverified'
+              ? 'script_held_unverified'
+              : 'script_completed',
+          title:
+            gateDecision.reason === 'held_unverified'
+              ? 'Script paused before video creation'
+              : 'Script ready & fact-checked',
+          body:
+            gateDecision.reason === 'held_unverified'
+              ? `Script for "${generated.titleIdea}" was held (${verification.confidenceScore}% confidence): ${verification.issues[0] || 'Please verify & approve before rendering video.'}`
+              : `Verified ${generated.wordCount}-word script (${verification.confidenceScore}% confidence) for "${generated.titleIdea}".`,
         });
 
-        // Manual approval gate when Autopilot is disabled for this project
-        if (!project.auto_produce) {
+        // Hard pre-video gate: never proceed to scenes, media, TTS, or video render if unverified or awaiting user approval!
+        if (!gateDecision.canProceedToVideo) {
           await updateJobStage(
             job.id,
             project.id,
             'awaiting_approval',
             22,
-            'Script generated — review and approve to continue video production',
+            gateDecision.statusMessage,
             completedStages
           );
           return;

@@ -47,6 +47,7 @@ export interface TopicResearchInput {
   count: number;
   avoidedTopics?: string[];
   preferredTopics?: string[];
+  recentTopics?: string[];
 }
 
 export interface ResearchReference {
@@ -54,6 +55,25 @@ export interface ResearchReference {
   source: string;
   url: string;
   publishedAt: string;
+}
+
+export interface VerifiedWikipediaFact {
+  title: string;
+  url: string;
+  summary: string;
+  language: string;
+}
+
+export interface ScriptVerificationResult {
+  verified: boolean;
+  confidenceScore: number;
+  factCheckPassed: boolean;
+  storyCompletePassed: boolean;
+  clarityPassed: boolean;
+  hasExactDatePlaceWhoOutcome: boolean;
+  issues: string[];
+  correctedFactsNote: string;
+  attemptsUsed: number;
 }
 
 export interface TopicSuggestion {
@@ -204,6 +224,166 @@ function cleanXmlText(text: string): string {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .trim();
+}
+
+const FACTUAL_HISTORICAL_NICHE_RE =
+  /\b(history|historical|facts?|stories|story|documentary|science|educational|biography|mystery|crime|war|space|ancient|india|world)\b/i;
+
+export function isFactualHistoricalNiche(niche: string, contentStyle = ''): boolean {
+  return FACTUAL_HISTORICAL_NICHE_RE.test(`${niche} ${contentStyle}`);
+}
+
+export function mergeResearchReferences(...lists: Array<ResearchReference[] | undefined>): ResearchReference[] {
+  const seen = new Set<string>();
+  const merged: ResearchReference[] = [];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const ref of list) {
+      if (!ref || typeof ref.url !== 'string' || !ref.url.trim()) continue;
+      const key = ref.url.trim().toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push({
+        title: String(ref.title || '').trim(),
+        source: String(ref.source || 'reference').trim(),
+        url: ref.url.trim(),
+        publishedAt: String(ref.publishedAt || '').trim(),
+      });
+    }
+  }
+  return merged;
+}
+
+export function wikipediaFactsToResearchReferences(facts: VerifiedWikipediaFact[]): ResearchReference[] {
+  return facts.map((f) => ({
+    title: f.title,
+    source: `${f.language}.wikipedia.org`,
+    url: f.url,
+    publishedAt: 'Verified Encyclopedia Summary',
+  }));
+}
+
+async function queryWikipediaHost(
+  wikiLang: string,
+  searchQuery: string,
+  maxResults: number
+): Promise<VerifiedWikipediaFact[]> {
+  const cleanQuery = searchQuery.trim().slice(0, 140);
+  if (cleanQuery.length < 2) return [];
+
+  const searchUrl = assertSafeExternalUrl(
+    `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+      cleanQuery
+    )}&utf8=&format=json&srlimit=${Math.min(Math.max(1, maxResults * 2), 6)}`,
+    'rss'
+  );
+
+  const collected: VerifiedWikipediaFact[] = [];
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    const searchRes = await fetch(searchUrl.toString(), {
+      headers: { 'User-Agent': 'AutoTubeStudio/1.0 (+https://autotubestudio.app)' },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!searchRes.ok) return [];
+
+    const searchJson = (await searchRes.json()) as {
+      query?: { search?: Array<{ title?: string }> };
+    };
+    const titles = (searchJson?.query?.search || [])
+      .map((item) => String(item.title || '').trim())
+      .filter(Boolean)
+      .slice(0, maxResults + 2);
+
+    for (const title of titles) {
+      if (collected.length >= maxResults) break;
+      try {
+        const slug = encodeURIComponent(title.replace(/\s+/g, '_'));
+        const summaryUrl = assertSafeExternalUrl(
+          `https://${wikiLang}.wikipedia.org/api/rest_v1/page/summary/${slug}`,
+          'rss'
+        );
+        const sCtrl = new AbortController();
+        const sTimer = setTimeout(() => sCtrl.abort(), 5500);
+        const summaryRes = await fetch(summaryUrl.toString(), {
+          headers: { 'User-Agent': 'AutoTubeStudio/1.0 (+https://autotubestudio.app)' },
+          signal: sCtrl.signal,
+        });
+        clearTimeout(sTimer);
+        if (!summaryRes.ok) continue;
+
+        const summaryData = (await summaryRes.json()) as {
+          type?: string;
+          title?: string;
+          extract?: string;
+          content_urls?: { desktop?: { page?: string } };
+        };
+        if (summaryData.type === 'disambiguation') continue;
+        const extract = String(summaryData.extract || '').trim();
+        if (extract.length < 40) continue;
+
+        const pageUrl =
+          summaryData.content_urls?.desktop?.page ||
+          `https://${wikiLang}.wikipedia.org/wiki/${slug}`;
+        const validatedPageUrl = assertSafeExternalUrl(pageUrl, 'rss').toString();
+
+        collected.push({
+          title: String(summaryData.title || title).trim(),
+          url: validatedPageUrl,
+          summary: extract.slice(0, 950),
+          language: wikiLang,
+        });
+      } catch {
+        // Skip single summary failure gracefully
+      }
+    }
+  } catch {
+    return [];
+  }
+
+  return collected;
+}
+
+/**
+ * Queries Wikipedia's official Search & REST Summary APIs (validated via SSRF URL guard)
+ * to ground historical & true-story scripts in verified dates, locations, people, and outcomes.
+ */
+export async function fetchVerifiedWikipediaFacts(
+  query: string,
+  language = 'en',
+  maxResults = 3
+): Promise<VerifiedWikipediaFact[]> {
+  const cleanQuery = query.trim();
+  if (cleanQuery.length < 2) return [];
+
+  const normalizedLang = (language || 'en').trim().toLowerCase();
+  const primaryWikiLang =
+    normalizedLang.startsWith('hi') && !normalizedLang.includes('inglish')
+      ? 'hi'
+      : 'en';
+
+  // Always prefer English Wikipedia too for historical detail depth when primary is non-English
+  const primaryFacts = await queryWikipediaHost(primaryWikiLang, cleanQuery, maxResults);
+  if (primaryWikiLang === 'en' || primaryFacts.length >= maxResults) {
+    return primaryFacts.slice(0, maxResults);
+  }
+
+  const englishFacts = await queryWikipediaHost(
+    'en',
+    cleanQuery,
+    Math.max(1, maxResults - primaryFacts.length)
+  );
+  const seenUrls = new Set(primaryFacts.map((f) => f.url.toLowerCase()));
+  const combined = [...primaryFacts];
+  for (const ef of englishFacts) {
+    if (!seenUrls.has(ef.url.toLowerCase())) {
+      seenUrls.add(ef.url.toLowerCase());
+      combined.push(ef);
+    }
+  }
+  return combined.slice(0, maxResults);
 }
 
 class GeminiAIProvider implements AIProviderClient {
@@ -838,12 +1018,30 @@ export async function researchTopicsWithAI(
       ? await fetchVerifiedRssItems(input.niche, 8)
       : [];
 
+  let wikiFacts: VerifiedWikipediaFact[] = [];
+  if (
+    rssItems.length === 0 &&
+    (isFactualHistoricalNiche(input.niche, input.contentStyle) ||
+      (input.preferredTopics && input.preferredTopics.length > 0))
+  ) {
+    const querySeed =
+      input.preferredTopics && input.preferredTopics.length > 0
+        ? input.preferredTopics[0]
+        : `${input.niche} famous real event history`;
+    wikiFacts = await fetchVerifiedWikipediaFacts(querySeed, input.language, 3);
+  }
+  const combinedRefs = mergeResearchReferences(rssItems, wikipediaFactsToResearchReferences(wikiFacts));
+
   const systemPrompt = `You are a factual YouTube content strategist.
-CRITICAL LANGUAGE RULE: ${lang.scriptInstruction} All suggested topic titles, angles, and whyNow explanations MUST be written in ${lang.name} (even if RSS reference headlines are in English).
-Never invent breaking news, statistics, or dates. When source headlines are supplied, base news topics strictly on those verified sources and include their exact URLs and publication dates. Return strictly valid JSON.`;
+CRITICAL LANGUAGE RULE: ${lang.scriptInstruction} All suggested topic titles, angles, and whyNow explanations MUST be written in ${lang.name} (even if RSS or Wikipedia reference titles are in English).
+VERIFIABLE REAL-STORY SELECTION RULES:
+- Never invent breaking news, statistics, dates, people, or fake historical events.
+- Pick a SPECIFIC, well-documented, verifiable real event, person, invention, rescue, or true story that has a clear Year/Date, Location, Key Person/Entity, and Clear Outcome (Parinaam) — NEVER vague generic listicles or clickbait ("5 weird facts about nothing") unless requested.
+- Honor preferredTopics closely when provided, and STRICTLY EXCLUDE every subject in avoidedTopics or avoidRepeatingRecentTopics.
+- When source references are supplied, cite their exact URLs and source names. Return strictly valid JSON.`;
 
   const userPrompt = JSON.stringify({
-    task: 'Suggest high-retention YouTube video topics',
+    task: 'Suggest high-retention, 100% factually verifiable YouTube video topics',
     niche: input.niche,
     targetLanguageCode: lang.code,
     targetLanguageName: lang.name,
@@ -855,12 +1053,14 @@ Never invent breaking news, statistics, or dates. When source headlines are supp
     count: Math.min(Math.max(1, input.count), 10),
     preferredTopics: input.preferredTopics || [],
     avoidedTopics: input.avoidedTopics || [],
+    avoidRepeatingRecentTopics: (input.recentTopics || []).slice(0, 20),
     verifiedNewsSources: rssItems,
+    verifiedEncyclopediaSources: wikiFacts,
     requiredJsonSchema: {
       suggestions: [
         {
-          topic: `string (MUST be in ${lang.name})`,
-          angle: `string (MUST be in ${lang.name})`,
+          topic: `string (specific real verifiable event/story, MUST be in ${lang.name})`,
+          angle: `string (clear beginning-to-outcome narrative angle with year/place if historical, MUST be in ${lang.name})`,
           whyNow: `string (MUST be in ${lang.name})`,
           references: [{ title: 'string', source: 'string', url: 'string', publishedAt: 'string' }],
         },
@@ -875,8 +1075,22 @@ Never invent breaking news, statistics, or dates. When source headlines are supp
   );
   return {
     suggestions: Array.isArray(result.suggestions) ? result.suggestions : [],
-    verifiedReferences: rssItems,
+    verifiedReferences: combinedRefs,
   };
+}
+
+export function shouldUseChronologicalTrueStoryBlueprint(params: {
+  niche: string;
+  contentStyle: string;
+  hookStyle?: string;
+}): boolean {
+  if (params.hookStyle === 'story_arc') return true;
+  if (params.hookStyle === 'standard') return false;
+  return (
+    params.contentStyle === 'storytelling' ||
+    params.contentStyle === 'documentary' ||
+    isFactualHistoricalNiche(params.niche, params.contentStyle)
+  );
 }
 
 export async function generateScriptWithAI(
@@ -890,6 +1104,8 @@ export async function generateScriptWithAI(
     tone?: string;
     hookStyle?: 'viral_retention' | 'story_arc' | 'standard';
     references?: ResearchReference[];
+    factualGroundings?: VerifiedWikipediaFact[];
+    previousVerificationFeedback?: string[];
     voiceCast?: VoiceCastConfig | null;
     seriesContext?: string;
   }
@@ -897,25 +1113,33 @@ export async function generateScriptWithAI(
   const words = targetWordRangeForDuration(params.durationSeconds);
   const lang = resolveLanguageMeta(params.language);
   const hookStyle = params.hookStyle || 'viral_retention';
-  const isShortForm = params.durationSeconds <= 95;
+  const useTrueStoryBlueprint = shouldUseChronologicalTrueStoryBlueprint({
+    niche: params.niche,
+    contentStyle: params.contentStyle,
+    hookStyle,
+  });
   const hasMultiSpeakerCast = Boolean(
     params.voiceCast?.enabled && params.voiceCast.members.length >= 2
   );
 
-  const retentionRules =
-    hookStyle === 'viral_retention'
-      ? `VIRAL RETENTION ARCHITECTURE (MANDATORY):
-- 0-1.5s SCROLL-STOPPER HOOK: Sentence #1 MUST be 4-10 crisp words dropping straight into conflict, a shocking verifiable contrast, or a vivid physical moment. STRICTLY FORBIDDEN openers: "Did you know", "Have you ever wondered", "In today's world", "Imagine if", "Let's dive in", "क्या आप जानते हैं", "आज हम बात करेंगे", "तो चलिए शुरू करते हैं".
-- MICRO-RE-HOOKS EVERY 5-7 SECONDS: Every 2 sentences, pivot with tension/contrast ("लेकिन असली मोड़ तब आया", "मगर सच इसके उलट था", "तभी एक गलती ने सब बदल दिया", "But here is the catch", "Until one number changed everything") so viewers never swipe away.
-- SHOW DON'T TELL (VISUAL-FIRST WRITING): Every single sentence MUST contain concrete physical subjects, actions, numbers, places, or emotions that can be literally shown on screen in 1-2 seconds — ZERO vague abstract lecturing.
-- PUNCHY SPOKEN RHYTHM: Average 5-11 words per sentence. Conversational, natural human voice in ${lang.name} (never stiff textbook translation).${
-          isShortForm
-            ? `\n- SEAMLESS LOOP PAYOFF: Deliver a sharp final twist whose last words flow naturally back into the first word of the hook for effortless replay.`
-            : ''
-        }`
-      : hookStyle === 'story_arc'
-        ? `STORYTELLING ARC: Open right inside the tense turning point (no slow intro), build escalating stakes with vivid sensory details every 5 seconds, hit an unforgettable climax reveal, and close cleanly.`
-        : `Write crisp, concrete, engaging spoken narration with zero fluff and vivid visual nouns in every line.`;
+  const retentionRules = useTrueStoryBlueprint
+    ? `CHRONOLOGICAL TRUE-STORY / HISTORICAL NARRATIVE BLUEPRINT (MANDATORY):
+Write a crystal-clear, concise-yet-detailed true story in STRICT chronological order (Beginning -> Struggle/Action -> Clear Final Outcome) so ANY listener understands the entire real event effortlessly:
+1. CRISP HUMAN HOOK (1 short line): Open with the core shocking or emotional real moment (e.g., "58 घंटे तक कुएँ में फँसी रही मासूम बच्ची!"). BANNED fluff: "Did you know", "क्या आप जानते हैं", "आज हम बात करेंगे", "तो चलिए शुरू करते हैं".
+2. EMPATHY SETUP (1 short line): Put the listener right inside the stakes ("सोचिए, एक छोटी-सी बच्ची...").
+3. EXACT FACTUAL ANCHOR: Clearly name the EXACT YEAR / DATE, EXACT COUNTRY / CITY / PLACE, EXACT REAL PERSON(S), and WHAT HAPPENED ("1987 में अमेरिका के टेक्सास में दो साल की जेसिका..."). NEVER hide key facts behind vague mystery ("एक बार", "किसी शहर में") when real facts are known.
+4. STRUGGLE & EFFORT / ACTION: Explain clearly in 2-4 crisp sentences why the situation was difficult, what concrete effort/action happened, and accurate duration/numbers.
+5. EXACT OUTCOME / RESULT (परिणाम / Parinaam — NON-NEGOTIABLE): Explicitly reveal the true ending and outcome ("आखिरकार, बचावकर्मियों ने जेसिका को सुरक्षित बाहर निकाल लिया..."). NEVER end abruptly without resolving what happened!
+6. UNIVERSAL LESSON + CLOSING QUESTION (1 short line each): End with a heartfelt takeaway grounded in the story followed by one engaging audience question.
+COHERENCE & CLARITY GUARDRAILS:
+- Simple everyday spoken ${lang.name} (short clear 6-14 word sentences). Zero jarring mid-story clickbait pivots ("लेकिन असली मोड़ तब आया", "मगर सच इसके उलट था") that break story flow!
+- 100% VERIFIABLE ACCURACY: Only state dates, names, locations, durations, and outcomes that are true and consistent with factualGroundings/verifiedReferences. Never guess or invent numbers.`
+    : hookStyle === 'viral_retention'
+      ? `VIRAL RETENTION ARCHITECTURE (COHERENT & ACCURATE):
+- 0-1.5s SCROLL-STOPPER HOOK: Sentence #1 MUST be 4-10 crisp words dropping straight into the real event or striking verified fact. STRICTLY FORBIDDEN openers: "Did you know", "Have you ever wondered", "In today's world", "Let's dive in", "क्या आप जानते हैं", "आज हम बात करेंगे".
+- CLEAR CHRONOLOGY & FULL PAYOFF: Even with fast pacing, tell the story logically with explicit Who/When/Where and a COMPLETE, unmistakable ending/outcome (no confusing sudden topic jumps or unresolved endings).
+- VISUAL-FIRST WRITING: Concrete physical subjects, actions, real places, and numbers in simple spoken ${lang.name}. Average 6-12 words per sentence.`
+      : `Write crisp, chronological, 100% factually accurate spoken narration in simple ${lang.name} with clear beginning, middle, exact dates/places, and complete ending outcome.`;
 
   const voiceoverFormatSection =
     hasMultiSpeakerCast && params.voiceCast
@@ -926,7 +1150,7 @@ export async function generateScriptWithAI(
    - Contains ONLY the pure spoken words that the voice actor will read verbatim into the microphone in ${lang.name}.
    - ZERO visual cues, ZERO camera directions, ZERO [brackets], ZERO (parenthetical stage directions), ZERO *actions*, ZERO SFX tags, ZERO timestamps, and ZERO speaker labels like "Narrator:".`;
 
-  const systemPrompt = `You are a top 1% YouTube retention scriptwriter and visual director whose videos achieve >85% average view duration.
+  const systemPrompt = `You are a top 1% documentary & true-story YouTube scriptwriter obsessed with 100% factual accuracy and effortless clarity.
 CRITICAL LANGUAGE RULE: ${lang.scriptInstruction} All spoken fields (titleIdea, hook, voiceoverScript, narrationText, ending, callToAction) MUST be written in ${lang.name}. NEVER default to English if the requested language is ${lang.name}.
 
 STRICT TWO-SECTION SEPARATION RULE (MANDATORY):
@@ -936,7 +1160,7 @@ You MUST explicitly separate "Video Visual Instructions" from "Voiceover Script"
    - This section is NEVER spoken aloud.
 ${voiceoverFormatSection}
 ${retentionRules}
-Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} words. Do not fabricate facts. Return strictly valid JSON.`;
+Match Voiceover Script spoken word count cleanly to ${words.min}-${words.max} words. If previousVerificationFeedback is present, fix EVERY single listed issue completely. Never fabricate dates, statistics, or outcomes. Return strictly valid JSON.`;
 
   const userPrompt = JSON.stringify({
     topic: params.topic,
@@ -946,10 +1170,14 @@ Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} w
     languageRequirement: lang.scriptInstruction,
     contentStyle: params.contentStyle,
     hookStyle,
-    tone: params.tone || 'high-energy engaging',
+    tone: params.tone || (useTrueStoryBlueprint ? 'clear engaging storytelling' : 'high-energy engaging'),
     durationSeconds: params.durationSeconds,
     targetWordRange: words,
     verifiedReferences: params.references || [],
+    factualGroundings: (params.factualGroundings || []).slice(0, 3),
+    ...(params.previousVerificationFeedback && params.previousVerificationFeedback.length > 0
+      ? { previousVerificationFeedback: params.previousVerificationFeedback }
+      : {}),
     ...(params.seriesContext
       ? {
           seriesEpisodeContext: params.seriesContext,
@@ -971,7 +1199,7 @@ Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} w
     },
     requiredJsonSchema: {
       titleIdea: `string (in ${lang.name})`,
-      hook: `string (first 1.5 seconds ultra-punchy spoken hook ONLY, pure speech, no brackets/visual notes, in ${lang.name})`,
+      hook: `string (opening spoken hook line ONLY, pure speech, no brackets/visual notes, in ${lang.name})`,
       videoVisualInstructions: `string (MUST begin with "${VIDEO_VISUAL_INSTRUCTIONS_START}" and end with "${VIDEO_VISUAL_INSTRUCTIONS_END}"; put ALL scene-by-scene shot cues, camera movements, B-roll ideas, SFX, and overlays ONLY here)`,
       voiceoverScript: hasMultiSpeakerCast
         ? `string (MUST begin with "${VOICEOVER_SCRIPT_START}" and end with "${VOICEOVER_SCRIPT_END}"; multi-speaker dialogue lines formatted as "SpeakerName: spoken text" in ${lang.name} separated by newlines; ZERO visual instructions)`
@@ -980,8 +1208,8 @@ Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} w
         ? `string (exact same multi-speaker dialogue lines as inside voiceoverScript without delimiters, in ${lang.name})`
         : `string (exact same pure spoken words as inside voiceoverScript without delimiters, in ${lang.name})`,
       fullScript: `string (production sheet containing BOTH "${VIDEO_VISUAL_INSTRUCTIONS_START}\\n...\\n${VIDEO_VISUAL_INSTRUCTIONS_END}\\n\\n${VOICEOVER_SCRIPT_START}\\n...\\n${VOICEOVER_SCRIPT_END}")`,
-      ending: `string (pure spoken closing line in ${lang.name})`,
-      callToAction: `string (brief 4-7 word pure spoken CTA in ${lang.name})`,
+      ending: `string (pure spoken closing outcome + lesson/question in ${lang.name})`,
+      callToAction: `string (brief engaging closing question or 4-7 word CTA in ${lang.name})`,
     },
   });
 
@@ -1047,6 +1275,228 @@ Match Voiceover Script spoken word count strictly to ${words.min}-${words.max} w
     ending: cleanEnding,
     callToAction: sanitizeSpokenNarration(raw.callToAction || ''),
     wordCount,
+  };
+}
+
+/**
+ * Audits a generated narration script BEFORE video/scene production to guarantee:
+ * 1) 100% historical/factual accuracy (exact year, place, person, outcome matching verified sources).
+ * 2) Complete, easy-to-follow story progression (Beginning -> Action -> Explicit Outcome -> Lesson).
+ * 3) Zero confusing clickbait jumps, fabricated stats, or wrong target language.
+ */
+export async function verifyScriptAccuracyAndCompletenessWithAI(
+  ai: AIProviderClient,
+  params: {
+    topic: string;
+    niche: string;
+    language: string;
+    contentStyle: string;
+    narrationText: string;
+    references?: ResearchReference[];
+    factualGroundings?: VerifiedWikipediaFact[];
+    requireHistoricalAccuracy?: boolean;
+  }
+): Promise<ScriptVerificationResult> {
+  const cleanNarration = sanitizeSpokenNarration(params.narrationText || '');
+  if (cleanNarration.split(/\s+/).filter(Boolean).length < 15) {
+    return {
+      verified: false,
+      confidenceScore: 0,
+      factCheckPassed: false,
+      storyCompletePassed: false,
+      clarityPassed: false,
+      hasExactDatePlaceWhoOutcome: false,
+      issues: ['Generated script is too short or incomplete to produce a full story video.'],
+      correctedFactsNote: 'Script must tell a complete story with clear context and ending outcome.',
+      attemptsUsed: 1,
+    };
+  }
+
+  const lang = resolveLanguageMeta(params.language);
+  const strictHistory =
+    params.requireHistoricalAccuracy ?? isFactualHistoricalNiche(params.niche, params.contentStyle);
+
+  const systemPrompt = `You are an uncompromising historical fact-checker and story editor auditing a video script BEFORE rendering.
+Fail closed: DO NOT pass a script unless you are >=95% certain the facts match real history/grounding sources AND the story is crystal clear from beginning to final outcome.
+CHECK ALL 4 CRITERIA:
+1. factCheckPassed: Are every year/date, city/country, person name, number, duration, and outcome historically accurate and consistent with factualGroundings/verifiedReferences? Reject fabricated dates, guessed statistics, or confused events.
+2. storyCompletePassed & hasExactDatePlaceWhoOutcome: Does the script clearly answer WHO it happened to, WHEN & WHERE it happened, WHAT struggle/effort occurred, and WHAT THE EXACT FINAL OUTCOME/RESULT (Parinaam) was?
+3. clarityPassed: Is the story easy to understand chronologically in natural ${lang.name}, without confusing mid-sentence jumps or off-language text?
+4. confidenceScore (0-100): Give >=95 ONLY when 100% accurate, complete, and coherent. If ANY doubt or missing outcome exists, score <85 and list concrete fixes in issues[] + correctedFactsNote.
+Return strictly valid JSON.`;
+
+  const userPrompt = JSON.stringify({
+    topic: params.topic,
+    niche: params.niche,
+    targetLanguage: lang.name,
+    strictHistoricalCheck: strictHistory,
+    narrationText: cleanNarration.slice(0, 3200),
+    factualGroundings: (params.factualGroundings || []).slice(0, 3),
+    verifiedReferences: (params.references || []).slice(0, 4),
+    requiredJsonSchema: {
+      factCheckPassed: true,
+      storyCompletePassed: true,
+      clarityPassed: true,
+      hasExactDatePlaceWhoOutcome: true,
+      confidenceScore: 96,
+      issues: ['List each factual error, missing date/place, missing outcome, or confusing line (empty array [] only if passed)'],
+      correctedFactsNote: 'Short concise summary of verified real dates/names/outcome to fix in a rewrite (empty if passed)',
+    },
+  });
+
+  try {
+    const raw = await ai.generateJson<{
+      factCheckPassed?: boolean;
+      storyCompletePassed?: boolean;
+      clarityPassed?: boolean;
+      hasExactDatePlaceWhoOutcome?: boolean;
+      confidenceScore?: number;
+      issues?: unknown[];
+      correctedFactsNote?: string;
+    }>(systemPrompt, userPrompt, { maxOutputTokens: 900 });
+
+    const factCheckPassed = raw.factCheckPassed === true;
+    const storyCompletePassed = raw.storyCompletePassed === true;
+    const clarityPassed = raw.clarityPassed === true;
+    const hasExactDatePlaceWhoOutcome = raw.hasExactDatePlaceWhoOutcome === true;
+    const confidenceScore = Math.max(
+      0,
+      Math.min(100, Math.round(Number(raw.confidenceScore ?? 0)))
+    );
+    const issues = Array.isArray(raw.issues)
+      ? raw.issues.map((i) => String(i || '').trim()).filter(Boolean).slice(0, 6)
+      : [];
+    const correctedFactsNote = String(raw.correctedFactsNote || '').trim().slice(0, 400);
+
+    const passed =
+      factCheckPassed &&
+      storyCompletePassed &&
+      clarityPassed &&
+      (!strictHistory || hasExactDatePlaceWhoOutcome) &&
+      confidenceScore >= 95 &&
+      issues.length === 0;
+
+    return {
+      verified: passed,
+      confidenceScore,
+      factCheckPassed,
+      storyCompletePassed,
+      clarityPassed,
+      hasExactDatePlaceWhoOutcome,
+      issues,
+      correctedFactsNote,
+      attemptsUsed: 1,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      verified: false,
+      confidenceScore: 0,
+      factCheckPassed: false,
+      storyCompletePassed: false,
+      clarityPassed: false,
+      hasExactDatePlaceWhoOutcome: false,
+      issues: [`Automated fact-check could not confirm script accuracy (${msg.slice(0, 120)}).`],
+      correctedFactsNote: 'Review and approve manually before creating video.',
+      attemptsUsed: 1,
+    };
+  }
+}
+
+/**
+ * End-to-end verified script studio loop:
+ * 1) Fetches live Wikipedia historical/factual grounding for the topic (unless disabled).
+ * 2) Generates script in chronological true-story style when appropriate.
+ * 3) Audits facts, dates, locations, and complete ending outcome; auto-rewrites up to `maxAttempts`
+ *    feeding exact verifier issues & Wikipedia facts until >=95% verified accurate & complete.
+ */
+export async function generateAndVerifyScriptWithAI(
+  ai: AIProviderClient,
+  params: {
+    topic: string;
+    niche: string;
+    language: string;
+    contentStyle: string;
+    durationSeconds: number;
+    tone?: string;
+    hookStyle?: 'viral_retention' | 'story_arc' | 'standard';
+    references?: ResearchReference[];
+    voiceCast?: VoiceCastConfig | null;
+    seriesContext?: string;
+    maxAttempts?: number;
+    fetchGrounding?: boolean;
+  }
+): Promise<{
+  script: GeneratedScript;
+  verification: ScriptVerificationResult;
+  references: ResearchReference[];
+  factualGroundings: VerifiedWikipediaFact[];
+}> {
+  const maxAttempts = Math.max(1, Math.min(4, params.maxAttempts ?? 3));
+  const factualGroundings =
+    params.fetchGrounding === false
+      ? []
+      : await fetchVerifiedWikipediaFacts(params.topic, params.language, 3);
+  const mergedReferences = mergeResearchReferences(
+    params.references,
+    wikipediaFactsToResearchReferences(factualGroundings)
+  );
+
+  let bestScript: GeneratedScript | null = null;
+  let bestVerification: ScriptVerificationResult | null = null;
+  let feedbackIssues: string[] = [];
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const candidate = await generateScriptWithAI(ai, {
+      ...params,
+      references: mergedReferences,
+      factualGroundings,
+      previousVerificationFeedback: feedbackIssues,
+    });
+
+    const audit = await verifyScriptAccuracyAndCompletenessWithAI(ai, {
+      topic: params.topic,
+      niche: params.niche,
+      language: params.language,
+      contentStyle: params.contentStyle,
+      narrationText: candidate.narrationText,
+      references: mergedReferences,
+      factualGroundings,
+    });
+    audit.attemptsUsed = attempt;
+
+    if (
+      !bestScript ||
+      !bestVerification ||
+      audit.confidenceScore >= bestVerification.confidenceScore
+    ) {
+      bestScript = candidate;
+      bestVerification = audit;
+    }
+
+    if (audit.verified) {
+      return {
+        script: candidate,
+        verification: audit,
+        references: mergedReferences,
+        factualGroundings,
+      };
+    }
+
+    feedbackIssues = [
+      ...audit.issues,
+      ...(audit.correctedFactsNote ? [`Verified facts to use: ${audit.correctedFactsNote}`] : []),
+    ].slice(0, 6);
+  }
+
+  return {
+    script: bestScript!,
+    verification: {
+      ...bestVerification!,
+      attemptsUsed: maxAttempts,
+    },
+    references: mergedReferences,
+    factualGroundings,
   };
 }
 

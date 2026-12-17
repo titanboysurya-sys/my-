@@ -96,8 +96,10 @@ private data class ChannelAutopilotProfile(
     val sfxEnabled: Boolean = true,
     val colorGrade: String = "vibrant",
     val whisperSync: Boolean = true,
-    val hookStyle: String = "viral_retention",
+    val hookStyle: String = "story_arc",
     val hookBannerEnabled: Boolean = true,
+    val strictScriptGate: Boolean = true,
+    val requireScriptApproval: Boolean = false,
     val nextRunAt: String? = null
 )
 
@@ -144,8 +146,10 @@ private fun parseChannelSchedules(
             sfxEnabled = m["sfxEnabled"] as? Boolean ?: true,
             colorGrade = m["colorGrade"]?.toString()?.ifBlank { "vibrant" } ?: "vibrant",
             whisperSync = m["whisperSync"] as? Boolean ?: true,
-            hookStyle = m["hookStyle"]?.toString()?.ifBlank { "viral_retention" } ?: "viral_retention",
+            hookStyle = m["hookStyle"]?.toString()?.ifBlank { "story_arc" } ?: "story_arc",
             hookBannerEnabled = m["hookBannerEnabled"] as? Boolean ?: true,
+            strictScriptGate = m["strictScriptGate"] as? Boolean ?: true,
+            requireScriptApproval = m["requireScriptApproval"] as? Boolean ?: false,
             nextRunAt = m["nextRunAt"]?.toString()
         )
     }
@@ -178,7 +182,9 @@ private fun ChannelAutopilotProfile.toWireMap(): Map<String, Any> = mapOf(
     "colorGrade" to colorGrade,
     "whisperSync" to whisperSync,
     "hookStyle" to hookStyle,
-    "hookBannerEnabled" to hookBannerEnabled
+    "hookBannerEnabled" to hookBannerEnabled,
+    "strictScriptGate" to strictScriptGate,
+    "requireScriptApproval" to requireScriptApproval
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -316,6 +322,17 @@ fun AutomationScreen(
 
                     OutlinedButton(
                         onClick = {
+                            val prefList = form.preferredTopics
+                                .split(",")
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                                .takeIf { it.isNotEmpty() }
+                            val avoidList = form.avoidedTopics
+                                .split(",")
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                                .takeIf { it.isNotEmpty() }
+
                             onGenerateNow(
                                 CreateProjectRequest(
                                     title = selectedChannel?.let { "Auto ${form.niche} (${it.channelName})" }
@@ -326,7 +343,7 @@ fun AutomationScreen(
                                     audienceCountry = form.audienceCountry,
                                     format = form.format,
                                     durationSeconds = form.durationSeconds,
-                                    autoProduce = true,
+                                    autoProduce = !form.requireScriptApproval,
                                     voiceProvider = form.voiceProvider,
                                     voiceId = form.voiceId,
                                     subtitlePreset = form.subtitleStyle,
@@ -343,7 +360,11 @@ fun AutomationScreen(
                                     hookStyle = form.hookStyle,
                                     hookBannerEnabled = form.hookBannerEnabled,
                                     watermarkEnabled = settings.watermarkEnabled,
-                                    outroBrandingEnabled = settings.watermarkEnabled
+                                    outroBrandingEnabled = settings.watermarkEnabled,
+                                    strictScriptGate = form.strictScriptGate,
+                                    requireScriptApproval = form.requireScriptApproval,
+                                    preferredTopics = prefList,
+                                    avoidedTopics = avoidList
                                 )
                             )
                         },
@@ -508,6 +529,79 @@ fun AutomationScreen(
                                 label = { Text(label) }
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // Script Accuracy & Pre-Video Gate Card
+        item {
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(
+                    1.dp,
+                    if (form.strictScriptGate) StudioEmerald.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Script Accuracy & Pre-Video Gate",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Ensures complete chronological history stories (When, Where, Action & Exact Outcome) before any video is created.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "100% Historical Fact & Story Gate",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Fact-checks dates, places & outcome against Wikipedia before rendering. Stops before video creation if unsure.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = form.strictScriptGate,
+                            onCheckedChange = { form.strictScriptGate = it },
+                            modifier = Modifier.testTag("automation_strict_script_gate_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Approve Script Before Video Render",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Autopilot writes & verifies the script first, then pauses until you tap Approve to create the video.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = form.requireScriptApproval,
+                            onCheckedChange = { form.requireScriptApproval = it },
+                            modifier = Modifier.testTag("automation_require_script_approval_switch")
+                        )
                     }
                 }
             }
@@ -805,7 +899,9 @@ fun AutomationScreen(
                             colorGrade = form.colorGrade,
                             whisperSync = form.whisperSync,
                             hookStyle = form.hookStyle,
-                            hookBannerEnabled = form.hookBannerEnabled
+                            hookBannerEnabled = form.hookBannerEnabled,
+                            strictScriptGate = form.strictScriptGate,
+                            requireScriptApproval = form.requireScriptApproval
                         )
                     }
 
@@ -824,6 +920,8 @@ fun AutomationScreen(
                         "whisper_sync" to form.whisperSync,
                         "hook_style" to form.hookStyle,
                         "hook_banner" to form.hookBannerEnabled,
+                        "strict_script_gate" to form.strictScriptGate,
+                        "require_script_approval" to form.requireScriptApproval,
                         "max_concurrent_jobs" to form.maxConcurrentJobs,
                         "max_retries" to form.maxRetries
                     )
@@ -893,6 +991,8 @@ private class AutomationFormState(
     whisperSync: Boolean,
     hookStyle: String,
     hookBannerEnabled: Boolean,
+    strictScriptGate: Boolean,
+    requireScriptApproval: Boolean,
     maxConcurrentJobs: Int,
     maxRetries: Int
 ) {
@@ -919,6 +1019,8 @@ private class AutomationFormState(
     var whisperSync by mutableStateOf(whisperSync)
     var hookStyle by mutableStateOf(hookStyle)
     var hookBannerEnabled by mutableStateOf(hookBannerEnabled)
+    var strictScriptGate by mutableStateOf(strictScriptGate)
+    var requireScriptApproval by mutableStateOf(requireScriptApproval)
     var maxConcurrentJobs by mutableIntStateOf(maxConcurrentJobs)
     var maxRetries by mutableIntStateOf(maxRetries)
 }
@@ -989,10 +1091,14 @@ private fun buildAutomationFormState(
         whisperSync = activeSavedChannel?.whisperSync
             ?: (existingPrefs["whisper_sync"] as? Boolean ?: true),
         hookStyle = activeSavedChannel?.hookStyle
-            ?: existingPrefs["hook_style"]?.toString()?.ifBlank { "viral_retention" }
-            ?: "viral_retention",
+            ?: existingPrefs["hook_style"]?.toString()?.ifBlank { null }
+            ?: "story_arc",
         hookBannerEnabled = activeSavedChannel?.hookBannerEnabled
             ?: (existingPrefs["hook_banner"] as? Boolean ?: true),
+        strictScriptGate = activeSavedChannel?.strictScriptGate
+            ?: (existingPrefs["strict_script_gate"] as? Boolean ?: true),
+        requireScriptApproval = activeSavedChannel?.requireScriptApproval
+            ?: (existingPrefs["require_script_approval"] as? Boolean ?: false),
         maxConcurrentJobs = (existingPrefs["max_concurrent_jobs"] as? Number)?.toInt() ?: 1,
         maxRetries = (existingPrefs["max_retries"] as? Number)?.toInt() ?: 3
     )

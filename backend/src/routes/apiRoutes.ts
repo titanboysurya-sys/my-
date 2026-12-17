@@ -35,6 +35,7 @@ import {
 } from '../security/urlGuard.js';
 import {
   createAIProviderForUser,
+  generateAndVerifyScriptWithAI,
   generateScriptWithAI,
   researchTopicsWithAI,
 } from '../services/aiProvider.js';
@@ -696,6 +697,10 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
       sfxVolume: z.number().min(0.0).max(2.0).default(1.0),
       duckingEnabled: z.boolean().default(true),
       customBgmTrackId: z.string().max(80).nullable().optional(),
+      strictScriptGate: z.boolean().default(true),
+      requireScriptApproval: z.boolean().default(false),
+      preferredTopics: z.array(z.string().max(120)).max(20).optional(),
+      avoidedTopics: z.array(z.string().max(120)).max(20).optional(),
       startImmediately: z.boolean().default(true),
     });
     const body = schema.parse(req.body);
@@ -758,7 +763,7 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
         format: body.format,
         duration_seconds: effectiveDuration,
         quality_preset: body.qualityPreset,
-        auto_produce: isCustomScript ? true : body.autoProduce,
+        auto_produce: isCustomScript ? true : (body.autoProduce && !body.requireScriptApproval),
         voice_provider: body.voiceProvider,
         voice_id: body.voiceId,
         voice_speed: body.voiceSpeed,
@@ -819,6 +824,10 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
           subtitle_font: normalizeSubtitleFont(body.subtitleFont),
           subtitle_script_mode: normalizeSubtitleScriptMode(body.subtitleScriptMode),
           keyword_emphasis: body.keywordEmphasis,
+          strict_script_gate: body.strictScriptGate,
+          require_script_approval: body.requireScriptApproval,
+          preferred_topics: (body.preferredTopics || []).map((t) => t.trim()).filter(Boolean),
+          avoided_topics: (body.avoidedTopics || []).map((t) => t.trim()).filter(Boolean),
         },
         status: 'queued',
       })
@@ -1275,9 +1284,23 @@ apiRouter.put('/projects/:id/script', async (req: AuthenticatedRequest, res: Res
     if (error) throw new Error(error.message);
 
     if (body.approveAndContinue) {
+      const updatedCfg = {
+        ...uploadCfg,
+        script_verification: {
+          ...((uploadCfg.script_verification as Record<string, unknown>) || {}),
+          verified: true,
+          user_approved: true,
+          held_reason: null,
+        },
+      };
       await supabase
         .from('projects')
-        .update({ auto_produce: true, status: 'queued', narration_audio_path: null })
+        .update({
+          auto_produce: true,
+          status: 'queued',
+          narration_audio_path: null,
+          upload_config: updatedCfg,
+        })
         .eq('id', projectId)
         .eq('user_id', userId);
 
@@ -1349,18 +1372,56 @@ apiRouter.post('/projects/:id/script/regenerate', sensitiveRateLimiter, async (r
       typeof regenUploadCfg.series_context === 'string' && regenUploadCfg.series_context.trim()
         ? regenUploadCfg.series_context.trim()
         : undefined;
+    const regenHookStyle =
+      regenUploadCfg.hook_style === 'story_arc' ||
+      regenUploadCfg.hook_style === 'standard' ||
+      regenUploadCfg.hook_style === 'viral_retention'
+        ? regenUploadCfg.hook_style
+        : 'story_arc';
+    const strictGate = regenUploadCfg.strict_script_gate !== false;
 
     const ai = await createAIProviderForUser(userId);
-    const generated = await generateScriptWithAI(ai, {
+    const existingRefs = Array.isArray(project.research_references)
+      ? project.research_references
+      : [];
+    const verifiedResult = await generateAndVerifyScriptWithAI(ai, {
       topic: project.topic,
       niche: project.niche,
       language: project.language,
       contentStyle: project.content_style,
       durationSeconds: body.durationSeconds || project.duration_seconds,
       tone: body.tone || 'engaging',
+      hookStyle: regenHookStyle,
+      references: existingRefs,
       voiceCast: regenVoiceCast,
       seriesContext: regenSeriesContext,
+      maxAttempts: strictGate ? 3 : 1,
     });
+    const generated = verifiedResult.script;
+    const verification = verifiedResult.verification;
+
+    await supabase
+      .from('projects')
+      .update({
+        research_references: verifiedResult.references,
+        upload_config: {
+          ...regenUploadCfg,
+          script_verification: {
+            verified: verification.verified,
+            confidence_score: verification.confidenceScore,
+            fact_check_passed: verification.factCheckPassed,
+            story_complete_passed: verification.storyCompletePassed,
+            clarity_passed: verification.clarityPassed,
+            has_exact_date_place_who_outcome: verification.hasExactDatePlaceWhoOutcome,
+            issues: verification.issues,
+            corrected_facts_note: verification.correctedFactsNote,
+            attempts_used: verification.attemptsUsed,
+            checked_at: new Date().toISOString(),
+          },
+        },
+      })
+      .eq('id', projectId)
+      .eq('user_id', userId);
 
     const { data: latest } = await supabase
       .from('scripts')
@@ -1391,7 +1452,7 @@ apiRouter.post('/projects/:id/script/regenerate', sensitiveRateLimiter, async (r
       .single();
 
     if (error) throw new Error(error.message);
-    res.json({ script });
+    res.json({ script, verification });
   } catch (err) {
     res.status(400).json({ error: sanitizeErrorMessage(err) });
   }

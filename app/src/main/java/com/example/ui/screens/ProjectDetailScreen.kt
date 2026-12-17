@@ -760,17 +760,41 @@ fun ProjectDetailScreen(
 
             item {
                 val wordCount = remember(editor.scriptText) { countSpokenScriptWords(editor.scriptText) }
+                val isAwaitingScriptApproval =
+                    project.status == "awaiting_approval" || project.status == "awaiting_script_approval"
+                val verMap = project.uploadConfig?.get("script_verification") as? Map<*, *>
+                val verVerified = verMap?.get("verified") as? Boolean
+                val verConfidence = (verMap?.get("confidence_score") as? Number)?.toInt()
+                val verIssues = (verMap?.get("issues") as? List<*>)
+                    ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }
+                    .orEmpty()
+                val verNote = verMap?.get("corrected_facts_note")?.toString().orEmpty()
+
                 CollapsibleStudioCard(
-                    title = "Script Editor (v${latestScript?.version ?: 1})",
-                    subtitle = "$wordCount spoken words • Tap to view or edit narration",
+                    title = if (isAwaitingScriptApproval)
+                        "Review & Approve Script (v${latestScript?.version ?: 1})"
+                    else
+                        "Script Editor (v${latestScript?.version ?: 1})",
+                    subtitle = if (verVerified == false)
+                        "Paused before video creation • Tap to inspect accuracy & approve"
+                    else if (verConfidence != null)
+                        "$wordCount words • Fact-checked $verConfidence%"
+                    else
+                        "$wordCount spoken words • Tap to view or edit narration",
                     icon = Icons.Rounded.Description,
-                    iconTint = StudioEmerald,
+                    iconTint = if (isAwaitingScriptApproval && verVerified != true) StudioAmber else StudioEmerald,
                     expanded = editor.expandScriptEditor,
                     onToggle = { editor.expandScriptEditor = !editor.expandScriptEditor },
-                    testTag = "toggle_script_editor_button"
+                    testTag = "toggle_script_editor_button",
+                    accentBorderColor = if (isAwaitingScriptApproval) StudioAmber else null
                 ) {
                     ProjectScriptEditorContent(
                         scriptText = editor.scriptText,
+                        isAwaitingScriptApproval = isAwaitingScriptApproval,
+                        verificationVerified = verVerified,
+                        verificationConfidence = verConfidence,
+                        verificationIssues = verIssues,
+                        correctedFactsNote = verNote,
                         onScriptChange = { editor.scriptText = it },
                         onSave = { onSaveScript(projectId, editor.scriptText, project.title, false) },
                         onRegenerate = { onRegenerateScript(projectId, tone, project.durationSeconds) },
@@ -969,6 +993,6 @@ private fun buildProjectDetailEditorState(
         expandPublishCard = status == "ready_for_review",
         expandThumbnailStudio = false,
         expandCreativeStudio = false,
-        expandScriptEditor = status == "draft" || status == "awaiting_script_approval"
+        expandScriptEditor = status == "draft" || status == "awaiting_approval" || status == "awaiting_script_approval"
     )
 }

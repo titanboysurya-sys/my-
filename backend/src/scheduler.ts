@@ -1,5 +1,6 @@
 import { sanitizeErrorMessage } from './config/env.js';
 import { getSupabaseAdmin } from './db/supabase.js';
+import { isFactualHistoricalNiche } from './services/aiProvider.js';
 import { normalizeSubtitlePreset } from './services/ffmpegRenderer.js';
 
 export interface ChannelScheduleConfig {
@@ -31,8 +32,24 @@ export interface ChannelScheduleConfig {
   whisperSync?: boolean;
   hookStyle?: string;
   hookBannerEnabled?: boolean;
+  strictScriptGate?: boolean;
+  requireScriptApproval?: boolean;
   nextRunAt?: string | null;
   lastRunAt?: string | null;
+}
+
+export function resolveAutomationHookStyle(
+  requestedHookStyle: unknown,
+  niche: string,
+  contentStyle = 'documentary'
+): 'viral_retention' | 'story_arc' | 'standard' {
+  if (typeof requestedHookStyle === 'string') {
+    const clean = requestedHookStyle.trim().toLowerCase();
+    if (clean === 'story_arc' || clean === 'standard' || clean === 'viral_retention') {
+      return clean;
+    }
+  }
+  return isFactualHistoricalNiche(niche, contentStyle) ? 'story_arc' : 'viral_retention';
 }
 
 export interface DueScheduleRow {
@@ -355,6 +372,32 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
             continue;
           }
 
+          const csNiche = cs.niche || schedule.niche;
+          const csContentStyle = String(cs.contentStyle || prefs.content_style || 'documentary');
+          const csHookStyle = resolveAutomationHookStyle(
+            cs.hookStyle || prefs.hook_style,
+            csNiche,
+            csContentStyle
+          );
+          const csStrictGate =
+            cs.strictScriptGate !== undefined
+              ? Boolean(cs.strictScriptGate)
+              : prefs.strict_script_gate !== false;
+          const csRequireApproval =
+            cs.requireScriptApproval !== undefined
+              ? Boolean(cs.requireScriptApproval)
+              : Boolean(prefs.require_script_approval);
+          const csPreferredTopics = Array.isArray(cs.preferredTopics) && cs.preferredTopics.length > 0
+            ? cs.preferredTopics
+            : Array.isArray(prefs.topic_preferences)
+              ? prefs.topic_preferences.map(String).filter(Boolean)
+              : [];
+          const csAvoidedTopics = Array.isArray(cs.avoidedTopics) && cs.avoidedTopics.length > 0
+            ? cs.avoidedTopics
+            : Array.isArray(prefs.avoided_topics)
+              ? prefs.avoided_topics.map(String).filter(Boolean)
+              : [];
+
           const { data: project, error: projErr } = await supabase
             .from('projects')
             .insert({
@@ -363,14 +406,14 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
                 ? `Auto Scheduled (${cs.channelName})`
                 : 'Auto Scheduled Video',
               topic: 'auto',
-              niche: cs.niche || schedule.niche,
+              niche: csNiche,
               language: cs.language || schedule.language,
               audience_country: cs.audienceCountry || schedule.audience_country,
-              content_style: String(cs.contentStyle || prefs.content_style || 'documentary'),
+              content_style: csContentStyle,
               format: cs.videoFormat || schedule.video_format,
               duration_seconds: cs.durationSeconds || schedule.duration_seconds,
               quality_preset: cs.qualityPreset === '720p' ? '720p' : '1080p',
-              auto_produce: true,
+              auto_produce: !csRequireApproval,
               voice_provider: String(cs.voiceProvider || prefs.voice_provider || 'gemini_tts'),
               voice_id: String(cs.voiceId || prefs.voice_id || 'Charon'),
               subtitle_style: {
@@ -397,8 +440,12 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
                 sfx_enabled: cs.sfxEnabled !== undefined ? Boolean(cs.sfxEnabled) : prefs.sfx_enabled !== false,
                 color_grade: String(cs.colorGrade || prefs.color_grade || 'vibrant'),
                 whisper_sync: cs.whisperSync !== undefined ? Boolean(cs.whisperSync) : prefs.whisper_sync !== false,
-                hook_style: String(cs.hookStyle || prefs.hook_style || 'viral_retention'),
+                hook_style: csHookStyle,
                 hook_banner: cs.hookBannerEnabled !== undefined ? Boolean(cs.hookBannerEnabled) : prefs.hook_banner !== false,
+                strict_script_gate: csStrictGate,
+                require_script_approval: csRequireApproval,
+                preferred_topics: csPreferredTopics,
+                avoided_topics: csAvoidedTopics,
                 watermark_enabled: userWatermarkEnabled,
                 outro_branding_enabled: userWatermarkEnabled,
               },
@@ -468,6 +515,21 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
         continue;
       }
 
+      const legacyContentStyle = String(prefs.content_style || 'documentary');
+      const legacyHookStyle = resolveAutomationHookStyle(
+        prefs.hook_style,
+        schedule.niche,
+        legacyContentStyle
+      );
+      const legacyStrictGate = prefs.strict_script_gate !== false;
+      const legacyRequireApproval = Boolean(prefs.require_script_approval);
+      const legacyPreferredTopics = Array.isArray(prefs.topic_preferences)
+        ? prefs.topic_preferences.map(String).filter(Boolean)
+        : [];
+      const legacyAvoidedTopics = Array.isArray(prefs.avoided_topics)
+        ? prefs.avoided_topics.map(String).filter(Boolean)
+        : [];
+
       const { data: project, error: projErr } = await supabase
         .from('projects')
         .insert({
@@ -477,11 +539,11 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
           niche: schedule.niche,
           language: schedule.language,
           audience_country: schedule.audience_country,
-          content_style: String(prefs.content_style || 'documentary'),
+          content_style: legacyContentStyle,
           format: schedule.video_format,
           duration_seconds: schedule.duration_seconds,
           quality_preset: prefs.quality_preset === '720p' ? '720p' : '1080p',
-          auto_produce: true,
+          auto_produce: !legacyRequireApproval,
           voice_provider: String(prefs.voice_provider || 'gemini_tts'),
           voice_id: String(prefs.voice_id || 'Charon'),
           subtitle_style: {
@@ -506,8 +568,12 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
             sfx_enabled: prefs.sfx_enabled !== false,
             color_grade: String(prefs.color_grade || 'vibrant'),
             whisper_sync: prefs.whisper_sync !== false,
-            hook_style: String(prefs.hook_style || 'viral_retention'),
+            hook_style: legacyHookStyle,
             hook_banner: prefs.hook_banner !== false,
+            strict_script_gate: legacyStrictGate,
+            require_script_approval: legacyRequireApproval,
+            preferred_topics: legacyPreferredTopics,
+            avoided_topics: legacyAvoidedTopics,
             watermark_enabled: userWatermarkEnabled,
             outro_branding_enabled: userWatermarkEnabled,
           },

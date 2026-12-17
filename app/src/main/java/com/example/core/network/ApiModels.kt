@@ -315,7 +315,11 @@ data class CreateProjectRequest(
     val sfxVolume: Double = 1.0,
     val duckingEnabled: Boolean = true,
     val customBgmTrackId: String? = null,
-    val voiceCast: VoiceCastConfigDto? = null
+    val voiceCast: VoiceCastConfigDto? = null,
+    val strictScriptGate: Boolean = true,
+    val requireScriptApproval: Boolean = false,
+    val preferredTopics: List<String>? = null,
+    val avoidedTopics: List<String>? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -666,8 +670,22 @@ data class UpdateScriptRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class ScriptVerificationDto(
+    val verified: Boolean = true,
+    val confidenceScore: Int = 100,
+    val factCheckPassed: Boolean = true,
+    val storyCompletePassed: Boolean = true,
+    val clarityPassed: Boolean = true,
+    val hasExactDatePlaceWhoOutcome: Boolean = true,
+    val issues: List<String> = emptyList(),
+    val correctedFactsNote: String = "",
+    val attemptsUsed: Int = 1
+)
+
+@JsonClass(generateAdapter = true)
 data class ScriptSingleResponse(
-    val script: ScriptDto
+    val script: ScriptDto,
+    val verification: ScriptVerificationDto? = null
 )
 
 @JsonClass(generateAdapter = true)

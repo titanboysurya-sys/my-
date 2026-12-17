@@ -33,6 +33,8 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -383,12 +385,81 @@ internal fun ProjectPublishCardContent(
 @Composable
 internal fun ProjectScriptEditorContent(
     scriptText: String,
+    isAwaitingScriptApproval: Boolean = false,
+    verificationVerified: Boolean? = null,
+    verificationConfidence: Int? = null,
+    verificationIssues: List<String> = emptyList(),
+    correctedFactsNote: String = "",
     onScriptChange: (String) -> Unit,
     onSave: () -> Unit,
     onRegenerate: () -> Unit,
     onApproveAndContinue: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (verificationVerified != null || isAwaitingScriptApproval) {
+            val isVerifiedOk = verificationVerified == true
+            val accent = if (isVerifiedOk) StudioEmerald else StudioAmber
+            Surface(
+                color = accent.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("script_verification_banner")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isVerifiedOk) Icons.Rounded.VerifiedUser else Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = when {
+                                isVerifiedOk && verificationConfidence != null ->
+                                    "Verified Accurate & Complete ($verificationConfidence% confidence)"
+                                verificationConfidence != null ->
+                                    "Paused Before Video Creation ($verificationConfidence% confidence)"
+                                else ->
+                                    "Script Review Required Before Video Creation"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accent
+                        )
+                    }
+                    if (!isVerifiedOk && isAwaitingScriptApproval) {
+                        Text(
+                            text = "No video scenes or voiceover were created yet. Review or regenerate below, then tap Approve to start rendering.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    verificationIssues.forEach { issue ->
+                        Text(
+                            text = "• $issue",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    if (correctedFactsNote.isNotBlank()) {
+                        Text(
+                            text = "Fact note: $correctedFactsNote",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PipelineCyan
+                        )
+                    }
+                }
+            }
+        }
+
         OutlinedTextField(
             value = scriptText,
             onValueChange = onScriptChange,

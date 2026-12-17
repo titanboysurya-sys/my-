@@ -38,6 +38,7 @@ const ALLOWED_RSS_HOST_SUFFIXES = [
   'nasa.gov',
   'news.google.com',
   'feeds.npr.org',
+  'wikipedia.org',
 ];
 
 export function isPrivateOrLoopbackIp(host: string): boolean {

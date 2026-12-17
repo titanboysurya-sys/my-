@@ -105,7 +105,11 @@ data class CachedScriptSessionEntity(
     val currentScript: String,
     val memorySummary: String,
     val characterBible: String = "",
+    val referenceStyleScript: String = "",
+    val factCheckEnabled: Boolean = true,
     val voiceCastJson: String? = null,
+    val lastVerificationJson: String? = null,
+    val lastProductionPackJson: String? = null,
     val messagesJson: String,
     val createdAt: String,
     val updatedAt: String

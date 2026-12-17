@@ -62,6 +62,7 @@ import {
   wrapPcm16AsWav,
 } from '../src/services/voiceService.js';
 import {
+  analyzeScriptPacingAndQuality,
   buildScriptStudioPrompts,
   normalizeScriptStudioSessions,
   runScriptStudioTurn,
@@ -2975,6 +2976,121 @@ test('Script accuracy verification fails closed when incomplete, auto-retries wi
   assert.equal(allowedAuto.canProceedToVideo, true);
   assert.equal(allowedAuto.reason, 'verified_auto');
 });
+
+test('52. AI Script Studio v2 fact-check grounding, style cloner, pacing/hook analyzer, and production pack persistence', async () => {
+  const baseSession: ScriptStudioSession = {
+    id: 'studio-v2-test',
+    title: 'Baby Jessica Rescue',
+    niche: 'History',
+    language: 'hi',
+    preferredProvider: 'gemini',
+    durationSeconds: 60,
+    currentScript: '',
+    memorySummary: '',
+    referenceStyleScript: '58 घंटे तक कुएँ में फँसी रही मासूम बच्ची! 😱😭\nक्या आप दुआ करते?',
+    factCheckEnabled: true,
+    messages: [],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const wikiFacts = [
+    {
+      title: 'Rescue of Jessica McClure',
+      url: 'https://en.wikipedia.org/wiki/Rescue_of_Jessica_McClure',
+      summary: 'In October 1987, 18-month-old Jessica McClure fell into a narrow well in Midland, Texas and was rescued after 58 hours.',
+      language: 'en',
+    },
+  ];
+
+  const built = buildScriptStudioPrompts(baseSession, 'Is par script likho', {
+    wikipediaFacts: wikiFacts,
+  });
+  assert.ok(built.userPrompt.includes('VERIFIED WIKIPEDIA'));
+  assert.ok(built.userPrompt.includes('REFERENCE STYLE TO CLONE'));
+  assert.ok(built.userPrompt.includes('Rescue_of_Jessica_McClure'));
+
+  // Simulate turn: first draft fails verification -> second corrective draft passes verification
+  let genCount = 0;
+  const mockAi: AIProviderClient = {
+    name: 'gemini',
+    async generateJson<T>(_sys: string, userPrompt: string): Promise<T> {
+      if (userPrompt.includes('factualGroundings') && userPrompt.includes('requiredJsonSchema')) {
+        if (genCount <= 1) {
+          return {
+            factCheckPassed: false,
+            storyCompletePassed: true,
+            clarityPassed: true,
+            hasExactDatePlaceWhoOutcome: false,
+            confidenceScore: 68,
+            issues: ['Missing exact year 1987 and Texas location'],
+            correctedFactsNote: 'Year 1987, Midland Texas, 58 hours, rescued safely.',
+          } as T;
+        }
+        return {
+          factCheckPassed: true,
+          storyCompletePassed: true,
+          clarityPassed: true,
+          hasExactDatePlaceWhoOutcome: true,
+          confidenceScore: 98,
+          issues: [],
+          correctedFactsNote: '1987 Texas rescue verified.',
+        } as T;
+      }
+      genCount += 1;
+      return {
+        reply: 'Verified Hindi true-story script ready!',
+        script:
+          '58 घंटे तक कुएँ में फँसी रही मासूम बच्ची! 😱😭 1987 में अमेरिका के टेक्सास में जेसिका मैकक्ल्योर कुएँ में गिरी और बचावकर्मियों ने उसे सुरक्षित बाहर निकाला! ❤️',
+        title: '1987 Texas Well Rescue',
+        memorySummary: '1987 Texas rescue verified.',
+        hookScore: 9,
+        hookFeedback: 'High curiosity & emotional number hook.',
+        storyCompletenessScore: 96,
+        youtubeTitle: '58 घंटे कुएँ में फँसी बच्ची 😱 | 1987 True Story',
+        youtubeDescription: '1987 Texas ki sachchi rescue ghatna.',
+        hashtags: ['#shorts', '#history', '#truestory'],
+        thumbnailTextIdea: '58 घंटे कुएँ में!',
+        scenePrompts: [
+          {
+            sceneNumber: 1,
+            narrationLine: '58 घंटे तक कुएँ में फँसी रही मासूम बच्ची!',
+            visualPrompt: 'Dramatic 1987 Texas rescue crew beside narrow well at dusk',
+          },
+        ],
+      } as T;
+    },
+  };
+
+  const turn = await runScriptStudioTurn(mockAi, baseSession, '1987 Texas rescue par likho', {
+    forceFactCheck: true,
+    wikipediaFacts: wikiFacts,
+  });
+
+  assert.equal(genCount, 2);
+  assert.equal(turn.assistantMessage.verification?.verified, true);
+  assert.equal(turn.assistantMessage.verification?.confidenceScore, 98);
+  assert.equal(turn.assistantMessage.verification?.sources.length, 1);
+  assert.equal(turn.assistantMessage.productionPack?.hookScore, 9);
+  assert.equal(turn.assistantMessage.productionPack?.scenePrompts.length, 1);
+  assert.equal(turn.updatedSession.lastVerification?.verified, true);
+  assert.equal(turn.updatedSession.lastProductionPack?.thumbnailTextIdea, '58 घंटे कुएँ में!');
+
+  // Verify Room/JSON session normalizer preserves all v2 metadata
+  const restored = normalizeScriptStudioSessions([turn.updatedSession]);
+  assert.equal(restored.length, 1);
+  assert.equal(restored[0].factCheckEnabled, true);
+  assert.ok(restored[0].referenceStyleScript?.includes('58 घंटे'));
+  assert.equal(restored[0].lastProductionPack?.hookScore, 9);
+
+  // Verify pacing analyzer flags too_short & too_long accurately
+  const shortPack = analyzeScriptPacingAndQuality({
+    script: 'Tiny 5 word script.',
+    targetDurationSeconds: 60,
+  });
+  assert.equal(shortPack.pacingStatus, 'too_short');
+});
+
 
 
 

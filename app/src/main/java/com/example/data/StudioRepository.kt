@@ -9,9 +9,14 @@ import com.example.core.database.CachedScriptSessionEntity
 import com.example.core.database.CachedYouTubeChannelEntity
 import com.example.core.datastore.StudioAppSettings
 import com.example.core.datastore.StudioPreferencesStore
+import com.example.core.network.AnalyzeScriptStudioSessionRequest
 import com.example.core.network.CreateScriptStudioSessionRequest
+import com.example.core.network.ScriptDraftAudioPreviewRequest
+import com.example.core.network.ScriptDraftAudioPreviewResponse
 import com.example.core.network.ScriptStudioMessageDto
+import com.example.core.network.ScriptStudioProductionPackDto
 import com.example.core.network.ScriptStudioSessionDto
+import com.example.core.network.ScriptStudioVerificationDto
 import com.example.core.network.SendScriptStudioMessageRequest
 import com.example.core.network.SendScriptStudioMessageResponse
 import com.example.core.network.UpdateScriptStudioSessionRequest
@@ -105,6 +110,8 @@ class StudioRepository(
     )
 
     private val voiceCastAdapter = moshi.adapter(VoiceCastConfigDto::class.java)
+    private val verificationAdapter = moshi.adapter(ScriptStudioVerificationDto::class.java)
+    private val productionPackAdapter = moshi.adapter(ScriptStudioProductionPackDto::class.java)
 
     val notificationsFlow: Flow<List<CachedNotificationEntity>> = authSession.flatMapLatest { session ->
         if (session == null) flowOf(emptyList()) else database.notificationDao().observeNotifications(session.userId)
@@ -869,6 +876,22 @@ class StudioRepository(
         resp
     }
 
+    suspend fun analyzeScriptStudioSession(
+        sessionId: String,
+        request: AnalyzeScriptStudioSessionRequest = AnalyzeScriptStudioSessionRequest()
+    ): Result<SendScriptStudioMessageResponse> = safeApiCall {
+        val uid = requireUserId()
+        val resp = client.backendApi().analyzeScriptStudioSession(sessionId, request)
+        database.scriptSessionDao().upsert(resp.session.toEntity(uid))
+        resp
+    }
+
+    suspend fun previewScriptDraftAudio(
+        request: ScriptDraftAudioPreviewRequest
+    ): Result<ScriptDraftAudioPreviewResponse> = safeApiCall {
+        client.backendApi().previewScriptDraftAudio(request)
+    }
+
     // --- Reliable Fresh Video Download Plan (Fresh Signed URL + Authenticated Stream Fallback) ---
     data class VideoDownloadPlan(
         val primaryUrl: String,
@@ -992,7 +1015,15 @@ class StudioRepository(
         currentScript = currentScript,
         memorySummary = memorySummary,
         characterBible = characterBible,
+        referenceStyleScript = referenceStyleScript,
+        factCheckEnabled = factCheckEnabled,
         voiceCastJson = voiceCast?.let { runCatching { voiceCastAdapter.toJson(it) }.getOrNull() },
+        lastVerificationJson = lastVerification?.let {
+            runCatching { verificationAdapter.toJson(it) }.getOrNull()
+        },
+        lastProductionPackJson = lastProductionPack?.let {
+            runCatching { productionPackAdapter.toJson(it) }.getOrNull()
+        },
         messagesJson = runCatching { scriptMessagesAdapter.toJson(messages) }.getOrDefault("[]"),
         createdAt = createdAt,
         updatedAt = updatedAt
@@ -1008,7 +1039,15 @@ class StudioRepository(
         currentScript = currentScript,
         memorySummary = memorySummary,
         characterBible = characterBible,
+        referenceStyleScript = referenceStyleScript,
+        factCheckEnabled = factCheckEnabled,
         voiceCast = voiceCastJson?.let { runCatching { voiceCastAdapter.fromJson(it) }.getOrNull() },
+        lastVerification = lastVerificationJson?.let {
+            runCatching { verificationAdapter.fromJson(it) }.getOrNull()
+        },
+        lastProductionPack = lastProductionPackJson?.let {
+            runCatching { productionPackAdapter.fromJson(it) }.getOrNull()
+        },
         messages = runCatching { scriptMessagesAdapter.fromJson(messagesJson) }.getOrNull().orEmpty(),
         createdAt = createdAt,
         updatedAt = updatedAt

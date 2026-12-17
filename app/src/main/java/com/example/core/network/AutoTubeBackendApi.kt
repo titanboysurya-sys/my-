@@ -186,6 +186,17 @@ interface AutoTubeBackendApi {
         @Body request: SendScriptStudioMessageRequest
     ): SendScriptStudioMessageResponse
 
+    @POST("api/script-studio/sessions/{id}/analyze")
+    suspend fun analyzeScriptStudioSession(
+        @Path("id") id: String,
+        @Body request: AnalyzeScriptStudioSessionRequest
+    ): SendScriptStudioMessageResponse
+
+    @POST("api/script-studio/preview-audio")
+    suspend fun previewScriptDraftAudio(
+        @Body request: ScriptDraftAudioPreviewRequest
+    ): ScriptDraftAudioPreviewResponse
+
     // Reliable MP4 Download URL
     @GET("api/projects/{id}/download-url")
     suspend fun getProjectDownloadUrl(@Path("id") id: String): ProjectDownloadUrlResponse

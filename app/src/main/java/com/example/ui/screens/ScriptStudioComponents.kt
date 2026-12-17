@@ -25,13 +25,17 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -42,6 +46,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -80,6 +85,8 @@ internal fun ScriptStudioSettingsPanel(
     selectedLanguage: String,
     selectedNiche: String,
     selectedDurationSeconds: Int,
+    factCheckEnabled: Boolean,
+    referenceStyleScript: String,
     voiceCast: VoiceCastConfigDto,
     characterBible: String,
     voices: List<StudioVoiceOption>,
@@ -90,6 +97,8 @@ internal fun ScriptStudioSettingsPanel(
     onSetLanguage: (String) -> Unit,
     onSetNiche: (String) -> Unit,
     onSetDuration: (Int) -> Unit,
+    onSetFactCheckEnabled: (Boolean) -> Unit,
+    onSetReferenceStyleScript: (String) -> Unit,
     onSetVoiceCast: (VoiceCastConfigDto) -> Unit,
     onSetCharacterBible: (String) -> Unit,
     onSaveVoiceCastPreset: (name: String, cast: VoiceCastConfigDto) -> Unit = { _, _ -> },
@@ -179,6 +188,43 @@ internal fun ScriptStudioSettingsPanel(
 
             HorizontalDivider()
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.FactCheck, contentDescription = null, tint = StudioEmerald, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "100% Fact-Check & Wikipedia Grounding",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = "Sahi tarikh, jagah aur parinaam verify karke hi script final karta hai.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = factCheckEnabled,
+                    onCheckedChange = onSetFactCheckEnabled,
+                    modifier = Modifier.testTag("script_studio_fact_check_switch")
+                )
+            }
+
+            ReferenceStyleClonerSection(
+                referenceStyleScript = referenceStyleScript,
+                onReferenceStyleChange = onSetReferenceStyleScript
+            )
+
+            HorizontalDivider()
+
             StoryVoiceCastSection(
                 voiceCast = voiceCast,
                 voices = voices,
@@ -211,7 +257,11 @@ internal fun ScriptStudioSettingsPanel(
 @Composable
 internal fun ScriptStudioMessageBubble(
     message: ScriptStudioMessageDto,
+    isLoadingAudio: Boolean = false,
+    isPlayingAudio: Boolean = false,
+    onTogglePlayAudio: (String) -> Unit = {},
     onCopyScript: (String) -> Unit,
+    onCopyMetaText: (String, String) -> Unit = { _, _ -> },
     onUseScriptInVideo: (String) -> Unit
 ) {
     val isUser = message.role == "user"
@@ -292,11 +342,36 @@ internal fun ScriptStudioMessageBubble(
                                     text = "Ready Script • $words words (~${approxSec}s)",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = StudioEmerald,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 IconButton(
+                                    onClick = { onTogglePlayAudio(script) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    when {
+                                        isLoadingAudio -> CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = PipelineCyan
+                                        )
+                                        isPlayingAudio -> Icon(
+                                            imageVector = Icons.Rounded.Stop,
+                                            contentDescription = "Stop draft audio",
+                                            tint = SignalCrimson,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        else -> Icon(
+                                            imageVector = Icons.Rounded.VolumeUp,
+                                            contentDescription = "Listen to script draft",
+                                            tint = StudioAmber,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
                                     onClick = { onCopyScript(script) },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.ContentCopy,
@@ -312,6 +387,17 @@ internal fun ScriptStudioMessageBubble(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+
+                            message.verification?.let { verif ->
+                                ScriptVerificationBadgeCard(verification = verif)
+                            }
+
+                            message.productionPack?.let { pack ->
+                                ScriptProductionPackCard(
+                                    pack = pack,
+                                    onCopyText = onCopyMetaText
+                                )
+                            }
 
                             Button(
                                 onClick = { onUseScriptInVideo(script) },

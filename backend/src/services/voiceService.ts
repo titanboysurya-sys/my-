@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import os from 'node:os';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -20,6 +21,7 @@ import {
 import {
   buildRoleVocalDirectionPrompt,
   normalizeSpeakerRole,
+  normalizeVoiceCastConfig,
   parseMultiSpeakerDialogueTurns,
   shapeSpeakerTurnAudioToWav,
   stitchDialogueTurnWavsWithPauses,
@@ -658,6 +660,220 @@ export async function synthesizeVoicePreview(
 
   throw new Error(
     `Voice preview failed. Ensure your Gemini or ElevenLabs API key is connected (${errors.join(' | ')})`
+  );
+}
+
+export interface ScriptDraftAudioPreviewRequest {
+  userId: string;
+  script: string;
+  preferredProvider: VoiceProviderName;
+  voiceId: string;
+  language: string;
+  speed: number;
+  voiceMood?: VoiceMoodPreset;
+  voiceFx?: VoiceFxPreset;
+  voiceCast?: VoiceCastConfig | null;
+}
+
+export interface ScriptDraftAudioPreviewResult {
+  providerUsed: VoiceProviderName;
+  mimeType: string;
+  audioBase64: string;
+  previewedChars: number;
+  totalChars: number;
+  speakerCount: number;
+  turnCount: number;
+}
+
+/**
+ * Synthesizes an in-memory listenable audio preview of a full Script Studio draft
+ * (supporting both single-speaker narration and multi-speaker Story Cast dialogue turns)
+ * capped cleanly for fast interactive playback without storage clutter.
+ */
+export async function synthesizeScriptDraftAudioPreview(
+  req: ScriptDraftAudioPreviewRequest
+): Promise<ScriptDraftAudioPreviewResult> {
+  const rawScript = (req.script || '').trim();
+  if (!rawScript) {
+    throw new Error('Script draft is empty. Generate or enter a script first.');
+  }
+
+  const speed = Math.max(0.75, Math.min(1.4, Number(req.speed || 1.0)));
+  const language = (req.language || 'en').trim().toLowerCase();
+  const voiceMood = normalizeVoiceMood(req.voiceMood);
+  const voiceFx = normalizeVoiceFx(req.voiceFx);
+  const profile = resolveStudioVoiceProfile(req.voiceId);
+  const cast = normalizeVoiceCastConfig(req.voiceCast);
+  const isMultiSpeaker = Boolean(cast?.enabled && cast.members.length >= 2);
+
+  const hash = crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        u: req.userId,
+        s: rawScript.slice(0, 1800),
+        p: req.preferredProvider,
+        v: profile.id,
+        l: language,
+        sp: speed.toFixed(2),
+        m: voiceMood,
+        fx: voiceFx,
+        c: isMultiSpeaker ? cast : null,
+      })
+    )
+    .digest('hex');
+  const cacheKey = `draft:${hash}`;
+  const now = Date.now();
+  const cachedDraft = previewCache.get(cacheKey);
+  if (cachedDraft && cachedDraft.expiresAt > now) {
+    const res = cachedDraft.result as unknown as ScriptDraftAudioPreviewResult;
+    if (res.audioBase64) return res;
+  }
+
+  const providerOrder: VoiceProviderName[] =
+    req.preferredProvider === 'elevenlabs'
+      ? ['elevenlabs', 'gemini_tts']
+      : ['gemini_tts', 'elevenlabs'];
+
+  if (isMultiSpeaker && cast) {
+    const allTurns = parseMultiSpeakerDialogueTurns(rawScript, cast);
+    const previewTurns: typeof allTurns = [];
+    let accumulatedChars = 0;
+    for (const turn of allTurns) {
+      if (previewTurns.length >= 8 || accumulatedChars >= 1400) break;
+      previewTurns.push(turn);
+      accumulatedChars += turn.expressiveText.length;
+    }
+
+    if (previewTurns.length >= 1) {
+      const uniqueSpeakers = new Set(previewTurns.map((t) => `${t.member.speaker}:${t.member.voiceId}`));
+      const turnWavs: Buffer[] = [];
+      let lastProvider: VoiceProviderName = providerOrder[0];
+
+      for (let i = 0; i < previewTurns.length; i++) {
+        const turn = previewTurns[i];
+        const turnMood =
+          turn.member.mood && turn.member.mood !== 'auto' ? turn.member.mood : voiceMood;
+        const turnSpeed = turn.member.speed || speed;
+        const turnReq: VoiceSynthesisRequest = {
+          userId: req.userId,
+          projectId: 'script-studio-preview',
+          text: turn.expressiveText,
+          language,
+          preferredProvider: req.preferredProvider,
+          voiceId: turn.member.voiceId,
+          speed: turnSpeed,
+          voiceMood: turnMood,
+          voiceFx,
+          roleType: turn.member.roleType,
+          workDir: '',
+        };
+
+        let turnAudio: { buffer: Buffer; ext: string; mimeType: string } | null = null;
+        const errors: string[] = [];
+        for (const provider of providerOrder) {
+          try {
+            turnAudio =
+              provider === 'elevenlabs'
+                ? await generateWithElevenLabs(turnReq)
+                : await generateWithGeminiTts(turnReq);
+            lastProvider = provider;
+            break;
+          } catch (err) {
+            errors.push(`${provider}: ${sanitizeErrorMessage(err)}`);
+          }
+        }
+        if (!turnAudio) {
+          throw new Error(
+            `Script voice preview failed on turn ${i + 1} (${turn.member.speaker}): ${errors.join(' | ')}`
+          );
+        }
+
+        const shapedWav = await shapeSpeakerTurnAudioToWav(
+          turnAudio.buffer,
+          turnAudio.ext,
+          turn.member.roleType,
+          ''
+        );
+        turnWavs.push(shapedWav);
+      }
+
+      const stitchedWav = await stitchDialogueTurnWavsWithPauses(
+        turnWavs,
+        cast.pauseBetweenSpeakersMs || 280
+      );
+      const mastered = await applyVoiceFxToAudioBuffer(stitchedWav, 'wav', voiceFx);
+      const result: ScriptDraftAudioPreviewResult = {
+        providerUsed: lastProvider,
+        mimeType: 'audio/wav',
+        audioBase64: mastered.toString('base64'),
+        previewedChars: accumulatedChars,
+        totalChars: rawScript.length,
+        speakerCount: uniqueSpeakers.size,
+        turnCount: previewTurns.length,
+      };
+      if (previewCache.size >= PREVIEW_CACHE_MAX) {
+        const oldestKey = previewCache.keys().next().value;
+        if (oldestKey) previewCache.delete(oldestKey);
+      }
+      previewCache.set(cacheKey, {
+        result: result as unknown as VoicePreviewResult,
+        expiresAt: now + PREVIEW_CACHE_TTL_MS,
+      });
+      return result;
+    }
+  }
+
+  // Single-speaker script preview (up to 1,600 chars for fast responsive playback)
+  const spoken =
+    prepareExpressiveTtsText(rawScript) || sanitizeSpokenNarration(rawScript) || rawScript;
+  const snippet = Array.from(spoken).slice(0, 1600).join('').trim();
+  const synthReq: VoiceSynthesisRequest = {
+    userId: req.userId,
+    projectId: 'script-studio-preview',
+    text: snippet,
+    language,
+    preferredProvider: req.preferredProvider,
+    voiceId: profile.id,
+    speed,
+    voiceMood,
+    voiceFx,
+    workDir: '',
+  };
+
+  const errors: string[] = [];
+  for (const provider of providerOrder) {
+    try {
+      const audio =
+        provider === 'elevenlabs'
+          ? await generateWithElevenLabs(synthReq)
+          : await generateWithGeminiTts(synthReq);
+      const mastered = await applyVoiceFxToAudioBuffer(audio.buffer, audio.ext, voiceFx);
+      const result: ScriptDraftAudioPreviewResult = {
+        providerUsed: provider,
+        mimeType: audio.mimeType,
+        audioBase64: mastered.toString('base64'),
+        previewedChars: snippet.length,
+        totalChars: rawScript.length,
+        speakerCount: 1,
+        turnCount: 1,
+      };
+      if (previewCache.size >= PREVIEW_CACHE_MAX) {
+        const oldestKey = previewCache.keys().next().value;
+        if (oldestKey) previewCache.delete(oldestKey);
+      }
+      previewCache.set(cacheKey, {
+        result: result as unknown as VoicePreviewResult,
+        expiresAt: now + PREVIEW_CACHE_TTL_MS,
+      });
+      return result;
+    } catch (err) {
+      errors.push(`${provider}: ${sanitizeErrorMessage(err)}`);
+    }
+  }
+
+  throw new Error(
+    `Script audio preview failed. Check your Gemini or ElevenLabs API key (${errors.join(' | ')})`
   );
 }
 

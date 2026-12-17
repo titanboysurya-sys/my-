@@ -52,7 +52,7 @@ class DynamicBackendClient(
 
     private val backendOkHttp: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .addInterceptor(authInterceptor)
         .addInterceptor(safeLoggingInterceptor)
@@ -135,7 +135,10 @@ class DynamicBackendClient(
 
     companion object {
         fun normalizeBaseUrl(raw: String): String {
-            val trimmed = raw.trim().trimEnd('/')
+            var trimmed = raw.trim().trimEnd('/')
+            if (trimmed.endsWith("/api", ignoreCase = true)) {
+                trimmed = trimmed.dropLast(4).trimEnd('/')
+            }
             val withScheme = if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
                 trimmed
             } else {

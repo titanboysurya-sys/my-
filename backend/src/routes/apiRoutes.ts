@@ -40,6 +40,7 @@ import {
   researchTopicsWithAI,
 } from '../services/aiProvider.js';
 import {
+  analyzeUserScriptStudioSession,
   createUserScriptStudioSession,
   deleteUserScriptStudioSession,
   listUserScriptStudioSessions,
@@ -84,6 +85,7 @@ import {
 import {
   normalizeVoiceMood,
   STUDIO_VOICE_CATALOG,
+  synthesizeScriptDraftAudioPreview,
   synthesizeVoicePreview,
 } from '../services/voiceService.js';
 import {
@@ -993,7 +995,19 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
     const userId = getAuthUserId(req);
     const body = z
       .object({
-        topics: z.array(z.string().min(2).max(200)).min(2).max(7),
+        topics: z.array(z.string().min(2).max(200)).min(2).max(7).optional(),
+        episodes: z
+          .array(
+            z.object({
+              title: z.string().min(1).max(120),
+              topic: z.string().min(1).max(300),
+              customScript: z.string().max(40000).optional(),
+            })
+          )
+          .min(2)
+          .max(7)
+          .optional(),
+        strictScriptGate: z.boolean().default(true),
         niche: z.string().min(2).max(100),
         language: z.string().min(2).max(32).default('en'),
         audienceCountry: z.string().min(2).max(16).default('US'),
@@ -1048,7 +1062,7 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
         whisperSync: z.boolean().default(true),
         hookStyle: z.enum(['viral_retention', 'story_arc', 'standard']).default('viral_retention'),
         hookBannerEnabled: z.boolean().default(true),
-        characterBible: z.string().max(400).nullable().optional(),
+        characterBible: z.string().max(600).nullable().optional(),
         watermarkEnabled: z.boolean().default(true),
         watermarkText: z.string().max(48).nullable().optional(),
         watermarkPosition: z
@@ -1067,6 +1081,9 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
         scheduleIntervalHours: z.number().int().min(0).max(168).default(24),
         seriesName: z.string().max(80).nullable().optional(),
       })
+      .refine((data) => Boolean(data.episodes?.length || data.topics?.length), {
+        message: 'Provide at least 2 topics or series episodes.',
+      })
       .parse(req.body);
 
     const supabase = getSupabaseAdmin();
@@ -1076,15 +1093,30 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
     const resolvedBulkCustomBgm = body.customBgmTrackId
       ? await resolveUserCustomBgmTrack(userId, body.customBgmTrackId)
       : null;
+    const episodeList =
+      body.episodes && body.episodes.length >= 2
+        ? body.episodes
+        : (body.topics || []).map((t, idx) => ({
+            title: body.seriesName?.trim()
+              ? `${body.seriesName.trim()} Pt.${idx + 1}: ${t.trim()}`
+              : t.trim(),
+            topic: t.trim(),
+            customScript: undefined,
+          }));
     const createdProjects: unknown[] = [];
     const createdJobs: unknown[] = [];
     const baseMs = Date.now();
 
-    for (let i = 0; i < body.topics.length; i++) {
-      const topicText = body.topics[i].trim();
+    for (let i = 0; i < episodeList.length; i++) {
+      const ep = episodeList[i];
+      const topicText = ep.topic.trim();
       const seriesPrefix = body.seriesName?.trim()
         ? `${body.seriesName.trim()} Pt.${i + 1}: `
         : '';
+      const computedTitle = ep.title?.trim()
+        ? ep.title.trim()
+        : `${seriesPrefix}${topicText}`;
+      const hasCustomEpScript = Boolean(ep.customScript && ep.customScript.trim().length > 0);
       const scheduledIso =
         body.autoUpload && body.scheduleIntervalHours > 0
           ? new Date(baseMs + (i + 1) * body.scheduleIntervalHours * 3600_000).toISOString()
@@ -1094,7 +1126,7 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
         .from('projects')
         .insert({
           user_id: userId,
-          title: `${seriesPrefix}${topicText}`.slice(0, 95),
+          title: computedTitle.slice(0, 95),
           topic: topicText,
           niche: body.niche,
           language: body.language,
@@ -1145,8 +1177,9 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
             whisper_sync: body.whisperSync,
             hook_style: body.hookStyle,
             hook_banner: body.hookBannerEnabled,
-            script_mode: 'ai',
-            custom_script: null,
+            script_mode: hasCustomEpScript ? 'custom' : 'ai',
+            custom_script: hasCustomEpScript ? ep.customScript!.trim() : null,
+            strict_script_gate: body.strictScriptGate,
             character_bible: body.characterBible?.trim() || null,
             watermark_enabled: body.watermarkEnabled,
             watermark_text: body.watermarkText?.trim() || 'Yashora Reel Generator',
@@ -1166,8 +1199,8 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
             subtitle_script_mode: normalizeSubtitleScriptMode(body.subtitleScriptMode),
             keyword_emphasis: body.keywordEmphasis,
             series_context: body.seriesName?.trim()
-              ? `Series "${body.seriesName.trim()}" — Episode ${i + 1} of ${body.topics.length}. Keep recurring character names, voices, and story continuity identical across every part.`
-              : `Multi-part story series — Episode ${i + 1} of ${body.topics.length}. Maintain consistent characters and continuity.`,
+              ? `Series "${body.seriesName.trim()}" — Episode ${i + 1} of ${episodeList.length}. Keep recurring character names, voices, and story continuity identical across every part.`
+              : `Multi-part story series — Episode ${i + 1} of ${episodeList.length}. Maintain consistent characters and continuity.`,
           },
           status: 'queued',
         })
@@ -1187,7 +1220,7 @@ apiRouter.post('/projects/bulk', sensitiveRateLimiter, async (req: Authenticated
           status: 'queued',
           current_stage: 'queued',
           progress: 0,
-          status_message: `Queued episode ${i + 1} of ${body.topics.length}`,
+          status_message: `Queued episode ${i + 1} of ${episodeList.length}`,
           idempotency_key: `bulk-${project.id}-${crypto.randomUUID()}`,
         })
         .select('*')
@@ -3003,6 +3036,8 @@ apiRouter.post('/script-studio/sessions', async (req: AuthenticatedRequest, res:
         durationSeconds: z.number().int().min(15).max(1800).default(60),
         initialScript: z.string().max(20000).optional(),
         characterBible: z.string().max(600).optional(),
+        referenceStyleScript: z.string().max(4000).optional(),
+        factCheckEnabled: z.boolean().default(true),
         voiceCast: voiceCastConfigSchema.nullable().optional(),
       })
       .parse(req.body || {});
@@ -3026,6 +3061,8 @@ apiRouter.put('/script-studio/sessions/:id', async (req: AuthenticatedRequest, r
         durationSeconds: z.number().int().min(15).max(1800).optional(),
         currentScript: z.string().max(20000).optional(),
         characterBible: z.string().max(600).optional(),
+        referenceStyleScript: z.string().max(4000).optional(),
+        factCheckEnabled: z.boolean().optional(),
         voiceCast: voiceCastConfigSchema.nullable().optional(),
       })
       .parse(req.body || {});
@@ -3061,11 +3098,77 @@ apiRouter.post(
           language: z.string().max(24).optional(),
           niche: z.string().max(60).optional(),
           durationSeconds: z.number().int().min(15).max(1800).optional(),
+          factCheck: z.boolean().optional(),
+          referenceStyleScript: z.string().max(4000).optional(),
         })
         .parse(req.body || {});
 
       const result = await sendUserScriptStudioMessage(userId, sessionId, body);
       res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: sanitizeErrorMessage(err) });
+    }
+  }
+);
+
+apiRouter.post(
+  '/script-studio/sessions/:id/analyze',
+  sensitiveRateLimiter,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const userId = getAuthUserId(req);
+      const sessionId = z.string().min(4).max(80).parse(req.params.id);
+      const body = z
+        .object({
+          scriptOverride: z.string().max(20000).optional(),
+          preferredProvider: z.enum(['auto', 'groq', 'gemini']).optional(),
+        })
+        .parse(req.body || {});
+
+      const result = await analyzeUserScriptStudioSession(userId, sessionId, body);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: sanitizeErrorMessage(err) });
+    }
+  }
+);
+
+apiRouter.post(
+  '/script-studio/preview-audio',
+  sensitiveRateLimiter,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const userId = getAuthUserId(req);
+      const body = z
+        .object({
+          script: z.string().min(1).max(20000),
+          provider: z.enum(['gemini_tts', 'elevenlabs']).default('gemini_tts'),
+          voiceId: z.string().min(1).max(64).default('Charon'),
+          language: z.string().min(2).max(16).default('hi'),
+          speed: z.number().min(0.75).max(1.4).default(1.0),
+          voiceMood: z
+            .enum(['auto', 'energetic', 'emotional', 'suspense', 'spiritual', 'cinematic', 'casual'])
+            .default('auto'),
+          voiceFx: z
+            .enum(['studio_clean', 'warm_podcast', 'spiritual_echo', 'cinematic_deep', 'horror_eerie', 'raw'])
+            .default('studio_clean'),
+          voiceCast: voiceCastConfigSchema.nullable().optional(),
+        })
+        .parse(req.body || {});
+
+      const preview = await synthesizeScriptDraftAudioPreview({
+        userId,
+        script: body.script,
+        preferredProvider: body.provider,
+        voiceId: body.voiceId,
+        language: body.language,
+        speed: body.speed,
+        voiceMood: body.voiceMood,
+        voiceFx: body.voiceFx,
+        voiceCast: normalizeVoiceCastConfig(body.voiceCast),
+      });
+
+      res.json(preview);
     } catch (err) {
       res.status(400).json({ error: sanitizeErrorMessage(err) });
     }

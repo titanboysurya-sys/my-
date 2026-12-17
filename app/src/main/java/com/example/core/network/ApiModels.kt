@@ -323,8 +323,17 @@ data class CreateProjectRequest(
 )
 
 @JsonClass(generateAdapter = true)
+data class BulkSeriesEpisodeDto(
+    val title: String,
+    val topic: String,
+    val customScript: String? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class BulkCreateProjectsRequest(
-    val topics: List<String>,
+    val topics: List<String>? = null,
+    val episodes: List<BulkSeriesEpisodeDto>? = null,
+    val strictScriptGate: Boolean = true,
     val seriesName: String? = null,
     val scheduleIntervalHours: Int = 24,
     val niche: String = "Facts",
@@ -793,12 +802,57 @@ data class SimpleStatusResponse(
 
 // --- AI Script Studio (Conversational Script Writer with Persistent Project Memory) ---
 @JsonClass(generateAdapter = true)
+data class ScriptStudioSourceRefDto(
+    val title: String = "",
+    val url: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ScriptStudioVerificationDto(
+    val verified: Boolean = true,
+    val confidenceScore: Int = 100,
+    val factCheckPassed: Boolean = true,
+    val storyCompletePassed: Boolean = true,
+    val clarityPassed: Boolean = true,
+    val hasExactDatePlaceWhoOutcome: Boolean = true,
+    val issues: List<String> = emptyList(),
+    val correctedFactsNote: String = "",
+    val sources: List<ScriptStudioSourceRefDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ScriptStudioScenePromptDto(
+    val sceneNumber: Int = 1,
+    val narrationLine: String = "",
+    val visualPrompt: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ScriptStudioProductionPackDto(
+    val wordCount: Int = 0,
+    val estimatedSeconds: Int = 0,
+    val targetSeconds: Int = 60,
+    val pacingStatus: String = "ideal",
+    val pacingNote: String = "",
+    val hookScore: Int = 8,
+    val hookFeedback: String = "",
+    val storyCompletenessScore: Int = 85,
+    val youtubeTitle: String = "",
+    val youtubeDescription: String = "",
+    val hashtags: List<String> = emptyList(),
+    val thumbnailTextIdea: String = "",
+    val scenePrompts: List<ScriptStudioScenePromptDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
 data class ScriptStudioMessageDto(
     val id: String = "",
     val role: String = "user",
     val content: String = "",
     val scriptDraft: String? = null,
     val providerUsed: String? = null,
+    val verification: ScriptStudioVerificationDto? = null,
+    val productionPack: ScriptStudioProductionPackDto? = null,
     val createdAt: String = ""
 )
 
@@ -813,7 +867,11 @@ data class ScriptStudioSessionDto(
     val currentScript: String = "",
     val memorySummary: String = "",
     val characterBible: String = "",
+    val referenceStyleScript: String = "",
+    val factCheckEnabled: Boolean = true,
     val voiceCast: VoiceCastConfigDto? = null,
+    val lastVerification: ScriptStudioVerificationDto? = null,
+    val lastProductionPack: ScriptStudioProductionPackDto? = null,
     val messages: List<ScriptStudioMessageDto> = emptyList(),
     val createdAt: String = "",
     val updatedAt: String = ""
@@ -838,6 +896,8 @@ data class CreateScriptStudioSessionRequest(
     val durationSeconds: Int = 60,
     val initialScript: String? = null,
     val characterBible: String? = null,
+    val referenceStyleScript: String? = null,
+    val factCheckEnabled: Boolean = true,
     val voiceCast: VoiceCastConfigDto? = null
 )
 
@@ -850,6 +910,8 @@ data class UpdateScriptStudioSessionRequest(
     val durationSeconds: Int? = null,
     val currentScript: String? = null,
     val characterBible: String? = null,
+    val referenceStyleScript: String? = null,
+    val factCheckEnabled: Boolean? = null,
     val voiceCast: VoiceCastConfigDto? = null
 )
 
@@ -859,7 +921,15 @@ data class SendScriptStudioMessageRequest(
     val preferredProvider: String? = null,
     val language: String? = null,
     val niche: String? = null,
-    val durationSeconds: Int? = null
+    val durationSeconds: Int? = null,
+    val factCheck: Boolean? = null,
+    val referenceStyleScript: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class AnalyzeScriptStudioSessionRequest(
+    val scriptOverride: String? = null,
+    val preferredProvider: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -867,6 +937,29 @@ data class SendScriptStudioMessageResponse(
     val session: ScriptStudioSessionDto,
     val assistantMessage: ScriptStudioMessageDto,
     val providerUsed: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ScriptDraftAudioPreviewRequest(
+    val script: String,
+    val provider: String = "gemini_tts",
+    val voiceId: String = "Charon",
+    val language: String = "hi",
+    val speed: Double = 1.0,
+    val voiceMood: String = "auto",
+    val voiceFx: String = "studio_clean",
+    val voiceCast: VoiceCastConfigDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class ScriptDraftAudioPreviewResponse(
+    val providerUsed: String = "gemini_tts",
+    val mimeType: String = "audio/wav",
+    val audioBase64: String = "",
+    val previewedChars: Int = 0,
+    val totalChars: Int = 0,
+    val speakerCount: Int = 1,
+    val turnCount: Int = 1
 )
 
 // --- Reliable MP4 Download & Custom BGM Library ---

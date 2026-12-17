@@ -119,7 +119,7 @@ class MainActivity : ComponentActivity() {
 
     private val scriptStudioViewModel: ScriptStudioViewModel by viewModels {
         val app = application as AutoTubeApplication
-        ScriptStudioViewModel.Factory(app.container.repository)
+        ScriptStudioViewModel.Factory(app, app.container.repository)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -505,20 +505,27 @@ private fun AutoTubeStudioRoot(
                             }
 
                             composable(StudioRoutes.SCRIPT_STUDIO) {
+                                val extractedParts = remember(scriptStudioState.activeSession?.messages) {
+                                    scriptStudioViewModel.extractSeriesPartsFromActiveSession()
+                                }
                                 ScriptStudioScreen(
                                     uiState = scriptStudioState,
                                     voices = voiceState.voices,
                                     savedVoiceCastPresets = savedVoiceCastPresets,
                                     previewingVoiceId = voiceState.previewingVoiceId,
                                     playingVoiceId = voiceState.playingVoiceId,
+                                    seriesParts = extractedParts,
                                     onSelectSession = scriptStudioViewModel::selectSession,
                                     onCreateNewProject = { scriptStudioViewModel.createNewProject() },
                                     onDeleteSession = scriptStudioViewModel::deleteSession,
                                     onUpdateDraftPrompt = scriptStudioViewModel::updateDraftPrompt,
+                                    onAppendDictatedIdea = scriptStudioViewModel::appendDictatedIdea,
                                     onSetProvider = scriptStudioViewModel::setProvider,
                                     onSetLanguage = scriptStudioViewModel::setLanguage,
                                     onSetNiche = scriptStudioViewModel::setNiche,
                                     onSetDuration = scriptStudioViewModel::setDurationSeconds,
+                                    onSetFactCheckEnabled = scriptStudioViewModel::setFactCheckEnabled,
+                                    onSetReferenceStyleScript = scriptStudioViewModel::setReferenceStyleScript,
                                     onSetVoiceCast = scriptStudioViewModel::setVoiceCast,
                                     onSetCharacterBible = scriptStudioViewModel::setCharacterBible,
                                     onSaveVoiceCastPreset = viewModel::saveVoiceCastPreset,
@@ -534,7 +541,23 @@ private fun AutoTubeStudioRoot(
                                     },
                                     onStopVoicePreview = voiceSettingsViewModel::stopPreview,
                                     onSaveManualScript = scriptStudioViewModel::saveManualScriptEdit,
-                                    onSendMessage = scriptStudioViewModel::sendMessage,
+                                    onSendMessage = { msg -> scriptStudioViewModel.sendMessage(msg) },
+                                    onAnalyzeCurrentScript = scriptStudioViewModel::analyzeAndFactCheckCurrentScript,
+                                    onTogglePlayDraftAudio = scriptStudioViewModel::playOrStopDraftAudio,
+                                    onQueueSeriesEpisodes = { seriesTitle, format ->
+                                        scriptStudioViewModel.queueSeriesEpisodes(
+                                            seriesTitle = seriesTitle,
+                                            parts = extractedParts,
+                                            format = format,
+                                            onQueuedNavigateToJobs = {
+                                                viewModel.refreshProjects()
+                                                viewModel.refreshJobs()
+                                                navController.navigate(StudioRoutes.PROJECTS) {
+                                                    launchSingleTop = true
+                                                }
+                                            }
+                                        )
+                                    },
                                     onUseScriptInVideo = { title, script, lang, niche, dur ->
                                         scriptStudioViewModel.transferScriptToVideo(title, script, lang, niche, dur)
                                         navController.navigate(StudioRoutes.CREATE) {

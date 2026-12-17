@@ -46,9 +46,10 @@ export function createApp() {
     res.json({
       status: 'ok',
       service: 'autotube-studio-api',
-      apiVersion: '2.4.0',
+      apiVersion: '2.5.0',
       capabilities: [
         'script_studio',
+        'script_studio_v2',
         'multi_speaker_cast',
         'custom_bgm',
         'project_download_stream',

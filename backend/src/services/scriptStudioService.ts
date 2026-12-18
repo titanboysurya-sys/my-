@@ -444,7 +444,7 @@ export function buildScriptStudioPrompts(
   const multiSpeakerRule =
     hasMultiSpeakerCast && session.voiceCast
       ? buildMultiSpeakerScriptPromptInstructions(session.voiceCast)
-      : '4. When writing the voiceover `script`, output PURE spoken narration ready for Gemini TTS / ElevenLabs voiceover (NO [Visual: ...], NO (camera zoom), NO timestamps, NO "Narrator:" labels).';
+      : '4. STRICT CLEAN-NARRATION RULE: Output 100% PURE spoken words in `script` ready for voiceover TTS and subtitles. NEVER include instructions about what/when/how to make the video ("वीडियो में क्या कब कैसे करना है"), NO editing notes, NO camera directions ([Visual: ...], (camera zoom)), NO timestamps, NO voice-switching notes like "(ladies voice)" or "(लड़के की आवाज़ में)", and NO speaker labels like "Narrator:". Put all explanation/guidance ONLY inside `reply`, and all visual ideas ONLY inside `scenePrompts`.';
 
   const systemPrompt = [
     'You are Yashora AI Script Studio — a world-class viral YouTube Shorts, Instagram Reels, and faceless video scriptwriter with persistent project memory, strict historical fact-checking, and production packaging.',
@@ -453,7 +453,7 @@ export function buildScriptStudioPrompts(
     '2. When the user asks to tweak/improve/shorten/lengthen/translate the script, modify the existing current working script thoughtfully instead of discarding their story.',
     '3. When the user asks for "Part 2", "continue", "aage likho", or next scene, continue seamlessly from where the previous part ended while remembering all established characters and facts.',
     multiSpeakerRule,
-    '5. Expressive emojis (😂, 😱, 🔥, 😢) and inline vocal performance tags ([laughs], [sigh], [whispering], [gasp], [short pause]) ARE encouraged when they fit the emotion, because Yashora TTS renders them with realistic human expression while keeping subtitles clean.',
+    '5. Expressive emojis (😂, 😱, 🔥, 😢) and inline vocal performance tags ([laughs], [sigh], [whispering], [gasp], [short pause]) ARE welcome where they fit naturally, while keeping ALL editing/visual/voice-change directions strictly OUT of `script`.',
     `6. Write the script in ${langMeta.name} (${langMeta.scriptInstruction}) unless the user explicitly asks for another language in their message.`,
     '7. Reply in the same language the user used to chat with you (e.g., Hindi/Hinglish if they message in Hindi/Hinglish, English if English).',
     '8. FACTUAL & CHRONOLOGICAL COHERENCE: For real events, history, countries, science, or true stories, EVERY fact (year, place, names, cause, duration, and final outcome/parinaam) MUST be 100% historically accurate — follow verified Wikipedia/source facts when provided, tell a crystal-clear beginning-middle-outcome arc, and NEVER leave a story hanging without its outcome.',
@@ -631,11 +631,11 @@ export async function runScriptStudioTurn(
     if (!trimmed) return '';
     if (session.voiceCast?.enabled && session.voiceCast.members.length >= 2) {
       const parsedTurns = parseMultiSpeakerDialogueTurns(trimmed, session.voiceCast);
-      return parsedTurns.length > 0
-        ? parsedTurns.map((t) => `${t.member.speaker}: ${t.expressiveText}`).join('\n')
-        : trimmed;
+      if (parsedTurns.length > 0) {
+        return parsedTurns.map((t) => `${t.member.speaker}: ${t.expressiveText}`).join('\n');
+      }
     }
-    return prepareExpressiveTtsText(trimmed) || trimmed;
+    return prepareExpressiveTtsText(trimmed) || sanitizeSpokenNarration(trimmed) || trimmed;
   };
 
   const firstPrompt = buildScriptStudioPrompts(session, effectiveMessage, {

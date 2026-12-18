@@ -1145,10 +1145,10 @@ COHERENCE & CLARITY GUARDRAILS:
     hasMultiSpeakerCast && params.voiceCast
       ? `2. Voiceover Script Section (${VOICEOVER_SCRIPT_START} ... ${VOICEOVER_SCRIPT_END}):
    - ${buildMultiSpeakerScriptPromptInstructions(params.voiceCast)}
-   - ZERO visual cues, ZERO camera directions, ZERO SFX tags, ZERO timestamps.`
+   - ZERO visual cues, ZERO camera directions, ZERO voice-change instructions (no "(ladies voice)" or "(लड़के की आवाज़)"), ZERO editing notes, ZERO SFX tags, ZERO timestamps.`
       : `2. Voiceover Script Section (${VOICEOVER_SCRIPT_START} ... ${VOICEOVER_SCRIPT_END}):
    - Contains ONLY the pure spoken words that the voice actor will read verbatim into the microphone in ${lang.name}.
-   - ZERO visual cues, ZERO camera directions, ZERO [brackets], ZERO (parenthetical stage directions), ZERO *actions*, ZERO SFX tags, ZERO timestamps, and ZERO speaker labels like "Narrator:".`;
+   - ZERO visual cues, ZERO camera directions, ZERO editing/how-to-make-video notes, ZERO voice-change notes, ZERO [brackets], ZERO (parenthetical stage directions), ZERO *actions*, ZERO SFX tags, ZERO timestamps, and ZERO speaker labels like "Narrator:".`;
 
   const systemPrompt = `You are a top 1% documentary & true-story YouTube scriptwriter obsessed with 100% factual accuracy and effortless clarity.
 CRITICAL LANGUAGE RULE: ${lang.scriptInstruction} All spoken fields (titleIdea, hook, voiceoverScript, narrationText, ending, callToAction) MUST be written in ${lang.name}. NEVER default to English if the requested language is ${lang.name}.
@@ -1254,7 +1254,11 @@ Match Voiceover Script spoken word count cleanly to ${words.min}-${words.max} wo
     const turns = parseMultiSpeakerDialogueTurns(rawMultiSource, params.voiceCast);
     if (turns.length > 0) {
       narration = turns.map((t) => `${t.member.speaker}: ${t.expressiveText}`).join('\n');
+    } else {
+      narration = sanitizeSpokenNarration(narration) || narration;
     }
+  } else {
+    narration = sanitizeSpokenNarration(narration) || narration;
   }
 
   const cleanHook = sanitizeSpokenNarration(raw.hook || '');

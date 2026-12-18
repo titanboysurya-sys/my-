@@ -22,12 +22,79 @@ const FALLBACK_VOICEOVER_HEADING_REGEX =
   /(?:^|\n)\s*(?:={2,}|-{2,}|#{1,4})?\s*\[?\s*VOICEOVER\s+SCRIPT\s*\]?\s*(?:={2,}|-{2,})?\s*\n([\s\S]*?)(?=(?:\n\s*(?:={2,}|-{2,}|#{1,4})?\s*\[?\s*VIDEO\s+VISUAL\s+INSTRUCTIONS\s*\]?\s*(?:={2,}|-{2,})?\s*(?:\n|$))|$)/i;
 
 /**
+ * English/Hinglish/Hindi production, editing, visual, camera, and voice-switching
+ * keywords that indicate a parenthetical `( ... )` is an instruction rather than dialogue.
+ */
+const PAREN_ENGLISH_STAGE_OR_VOICE_REGEX =
+  /\b(?:scene|visual|camera|shot|cut|zoom|pan|fade|sfx|sound|music|bgm|pause|beat|laugh|sigh|gasp|whisper|tone|voice|voiceover|vo|overlay|text|caption|banner|b-roll|broll|transition|footage|clip|flash|boom|whoosh|dramatic|energetic|slow|slowly|fast|second|sec|ladies|lady|gents|gentleman|male|female|boy|girl|child|kid|elder|narrator|speaker|character|switch|change|instruction|direction|editing|edit|show|display|play|insert|in\s+hindi|in\s+english|hinglish)\b/i;
+
+const PAREN_INDIC_OR_HINGLISH_STAGE_REGEX =
+  /(?:आवाज़|आवाज|वॉइस|awaz|aawaz|बदल|लेडीज|लेडीज़|महिला|औरत|जेंट्स|पुरुष|लड़का|लड़के|लड़की|बच्चा|बच्चे|बच्ची|पति|पत्नी|कथावाचक|सूत्रधार|दृश्य|विजुअल|वीडियो|कैमरा|शॉट|ज़ूम|जूम|निर्देश|इंस्ट्रक्शन|संगीत|म्यूजिक|बैकग्राउंड|साउंड|इफेक्ट|बोलें|बोले|कहें|दिखाएं|दिखाना|लगाएं|चलाएं|रुकें|धीरे|तेज़|तेज|गंभीर|रोते|हंसते|डरते|डरावनी|दुखी|भावुक|ladka|ladke|ladki|mahila|aurat|baccha|bacha|pati|patni|drishya|nirdesh|dikhaye|bolen|badlen)/i;
+
+/**
+ * Single-line production / editing / camera / audio / voice-change directive prefixes
+ * (before `:` / `-` / `—` / `：`) in English, Hindi, and Hinglish.
+ */
+const DIRECTIVE_LINE_PREFIX_REGEX =
+  /^(?:scene\s*\d*|visual(?:\s*(?:cue|description|prompt|note|instruction|direction|idea))?|b-?roll|camera(?:\s*(?:angle|move|movement|shot))?|shot(?:\s*\d*)?|footage|clip|sfx|sound(?:\s*(?:effect|cue|fx))?|music(?:\s*cue)?|bgm|background(?:\s*(?:music|audio|sound|score))?|audio(?:\s*(?:cue|note|instruction|effect))?|transition|overlay|text\s*on\s*screen|on[-\s]*screen(?:\s*text)?|caption(?:\s*note)?|subtitle(?:\s*note)?|note(?:s)?|direction(?:s)?|stage\s*direction|instruction(?:s)?|edit(?:ing)?(?:\s*(?:note|cue|instruction|tip|guide))?|video(?:\s*(?:instruction|note|cue|idea|prompt|direction|editing|edit|mein\s+kya(?:\s+kab\s+kaise)?\s+karna\s+hai|mein|me))?|voice(?:\s*(?:change|switch|note|direction|instruction|type|style|over\s*note|modulation))?|speaker\s*note|narration\s*(?:note|direction|instruction)|step\s*\d+|tip(?:s)?|timing|timestamp|duration|part\s*\d+\s*(?:note|instruction|visual)|keyword(?:s)?|prompt|दृश्य\s*\d*|विजुअल(?:\s*निर्देश|\s*संकेत|\s*नोट)?|वीडियो(?:\s*निर्देश|\s*संकेत|\s*में\s*क्या(?:\s*कब\s*कैसे)?\s*करना\s*है|\s*एडिटिंग)?|कैमरा|शॉट|निर्देश|इंस्ट्रक्शन|सुझाव|सूचना|टिप|स्टेप\s*\d*|आवाज़(?:\s*बदलें|\s*निर्देश|\s*नोट|\s*प्रकार|\s*चेंज)?|आवाज(?:\s*बदलें|\s*निर्देश|\s*नोट|\s*प्रकार|\s*चेंज)?|वॉइस(?:\s*चेंज|\s*नोट|\s*निर्देश|\s*बदलें)?|बैकग्राउंड(?:\s*म्यूजिक|\s*संगीत)?|संगीत|म्यूजिक|साउंड(?:\s*इफेक्ट)?)\s*[:\-–—：]/i;
+
+/**
+ * Standalone stage/editing/voice-switching instruction lines even without a colon.
+ */
+const STANDALONE_INSTRUCTION_LINE_REGEX =
+  /^(?:(?:please\s+)?(?:use|switch\s+to|change\s+(?:the\s+)?voice\s+to|add|show|display|insert|play|cut\s+to|zoom\s+in(?:\s+on)?|fade\s+(?:in|out)(?:\s+to)?)\s+(?:a\s+|the\s+)?(?:female|male|ladies|lady|gents|boy|girl|child|kid|elder|villain|narrator|background\s+music|sad\s+music|happy\s+music|sfx|b-?roll|visual|photo|image|video|clip|text|caption|subtitle)\b.*|(?:now\s+)?(?:change|switch)\s+(?:the\s+)?voice\s+(?:to|here|now).*|(?:अब\s+|यहाँ\s+|यहाँ\s+पर\s+|इसके\s+बाद\s+|फिर\s+)?(?:लड़के|लड़की|महिला|लेडीज|लेडीज़|जेंट्स|पुरुष|बच्चे|बच्ची|पति|पत्नी|नॉरेटर|कथावाचक|आदमी|दादा|दादी)(?:\s+की)?\s+(?:आवाज़|आवाज|वॉइस)\s+(?:में\s+बोलें|में\s+कहें|में|लगाएं|बदलें|करें|आएगी|होगी)[।.!?\s]*$|(?:इस\s+)?वीडियो\s+में\s+(?:आपको\s+|हमको\s+|हमें\s+)?(?:क्या\s+(?:कब\s+कैसे\s+)?करना\s+है|यहाँ\s+(?:पर\s+)?(?:फोटो|वीडियो|म्यूजिक|ज़ूम|जूम|इफेक्ट|आवाज़|आवाज)\s+(?:दिखाएं|लगाएं|डालें|बदलें|करें)).*|(?:इस\s+(?:सीन|दृश्य)\s+में\s+.*(?:दिखाएं|दिखाना\s+है|लगाएं|ज़ूम\s+करें|जूम\s+करें|बदलें)[।.!\s]*))$/i;
+
+/**
+ * Leading speaker/role/section labels (with optional `voice` / `की आवाज़` suffix or `(mood)`)
+ * stripped when formatting pure single-speaker narration or subtitles.
+ */
+const SINGLE_SPEAKER_LABEL_PREFIX_REGEX =
+  /^(?:narrator|voice\s*over|voiceover|vo|host|anchor|storyteller|speaker(?:\s*\d+)?|character(?:\s*\d+)?|hook|re-?hook|twist|body|intro|outro|ending|cta|call\s*to\s*action|script|husband|wife|boy|girl|lady|ladies|gents|gentleman|male|female|man|woman|child|kid|elder|villain|father|mother|papa|maa|mom|mummy|dad|son|daughter|pati|patni|baccha|bacha|ladka|ladke|ladki|mahila|aurat|purush|kathavachak|sutradhar|dada|dadaji|dadi|baba|आदमी|औरत|महिला|पुरुष|जेंट्स|लेडीज|लेडीज़|लड़का|लड़के|लड़की|बच्चा|बच्चे|बच्ची|पति|पत्नी|कथावाचक|सूत्रधार|माँ|मम्मी|पापा|बेटा|बेटी|दादा|दादाजी|दादी|बाबा|विलेन|भूत)(?:\s+(?:voice|की\s+आवा[जज़]|ki\s+a?awaz))?(?:\s*\([^)\n]{1,40}\))?\s*[:\-–—：]\s*/i;
+
+/**
  * Strips delimiter marker tokens while keeping text clean.
  */
 function stripDelimiterMarkers(text: string): string {
   return text
     .replace(/<<<\s*(?:VOICEOVER_SCRIPT|VIDEO_VISUAL_INSTRUCTIONS)_(?:START|END)\s*>>>/gi, ' ')
     .trim();
+}
+
+/**
+ * Returns true if a string inside parentheses looks like a voice/stage/video direction.
+ */
+export function isInstructionParenthetical(innerText: string): boolean {
+  const clean = innerText.trim();
+  if (!clean) return true;
+  return (
+    PAREN_ENGLISH_STAGE_OR_VOICE_REGEX.test(clean) ||
+    PAREN_INDIC_OR_HINGLISH_STAGE_REGEX.test(clean)
+  );
+}
+
+/**
+ * Returns true if an entire line is a production/editing/voice-change instruction
+ * that should NEVER appear in narration audio or subtitles.
+ */
+export function isNonSpokenInstructionLine(rawLine: string): boolean {
+  const line = rawLine
+    .trim()
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^[-*•]\s+/, '')
+    .replace(/\*\*|__/g, '')
+    .replace(/`/g, '')
+    .trim();
+  if (!line) return true;
+  if (/^(?:={2,}|-{2,})?\s*(?:video\s+visual\s+instructions|voiceover\s+script)\s*(?:={2,}|-{2,})?$/i.test(line)) {
+    return true;
+  }
+  if (DIRECTIVE_LINE_PREFIX_REGEX.test(line)) {
+    return true;
+  }
+  if (STANDALONE_INSTRUCTION_LINE_REGEX.test(line)) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -123,10 +190,8 @@ export function formatDelimitedScriptDocument(
 
 /**
  * Strips all non-spoken production instructions, delimited visual blocks, stage directions,
- * scene headers, camera cues, SFX/music tags, speaker labels, timestamps, and markdown
- * from a script BEFORE it is sent to TTS synthesis or burned into subtitles.
- *
- * Prevents TTS models (especially Gemini TTS) from reading visual/editing cues aloud.
+ * scene headers, camera cues, SFX/music tags, voice-switching notes, speaker labels,
+ * timestamps, and markdown from a script BEFORE it is sent to TTS synthesis or subtitles.
  */
 export function sanitizeSpokenNarration(rawText: string): string {
   if (!rawText) return '';
@@ -143,10 +208,9 @@ export function sanitizeSpokenNarration(rawText: string): string {
     .replace(/\[[^\]\n]{1,220}\]/g, ' ')
     // Remove curly-brace tags: {camera pan}, {cheerful}
     .replace(/\{[^}\n]{1,160}\}/g, ' ')
-    // Remove parenthetical stage/camera/audio/voice cues anywhere in text
-    .replace(
-      /\([^)\n]{0,180}\b(?:scene|visual|camera|shot|cut|zoom|pan|fade|sfx|sound|music|bgm|pause|beat|laugh|sigh|gasp|whisper|tone|voiceover|narrator|overlay|text|caption|banner|b-roll|broll|transition|footage|clip|flash|boom|whoosh|dramatic|energetic|slow|fast|second|sec|s)\b[^)\n]{0,180}\)/gi,
-      ' '
+    // Remove parenthetical stage/camera/audio/voice/gender-switch cues anywhere in text (Unicode-safe)
+    .replace(/\(([^)\n]{1,220})\)/g, (fullMatch, inner: string) =>
+      isInstructionParenthetical(inner) ? ' ' : fullMatch
     )
     // Remove asterisk action cues like *camera zooms in* or *sighs*
     .replace(/\*[^*\n]{1,100}\*/g, ' ');
@@ -160,33 +224,26 @@ export function sanitizeSpokenNarration(rawText: string): string {
     line = line
       .replace(/^#{1,6}\s+/, '')
       .replace(/^[-*•]\s+/, '')
-      .replace(/^\d+\.\s+(?=(?:scene|visual|shot|hook|cta|ending|narrator)\b)/i, '')
+      .replace(/^\d+\.\s+(?=(?:scene|visual|shot|hook|cta|ending|narrator|step|instruction|note)\b)/i, '')
       .replace(/\*\*|__/g, '')
       .replace(/`/g, '')
       .trim();
 
-    // Skip section heading lines if leftover
-    if (/^(?:={2,}|-{2,})?\s*(?:video\s+visual\s+instructions|voiceover\s+script)\s*(?:={2,}|-{2,})?$/i.test(line)) {
-      continue;
-    }
-
-    // Skip entire line if it is purely a production directive (e.g., "Visual: ...", "Camera: ...", "BGM: ...")
-    if (
-      /^(?:scene\s*\d+|visual(?:\s*cue|\s*description|\s*prompt)?|b-?roll|camera|shot|footage|clip|sfx|sound(?:\s*effect)?|music|bgm|audio\s*cue|transition|overlay|text\s*on\s*screen|note|direction|stage\s*direction|keyword|prompt)\s*[:\-–—]/i.test(
-        line
-      )
-    ) {
+    // Skip entire line if it is a production/editing/voice-change directive
+    if (isNonSpokenInstructionLine(line)) {
       continue;
     }
 
     // Remove leading timestamps like "00:00 - 00:05:" or "0:03 -"
     line = line.replace(/^\d{1,2}:\d{2}(?:\s*[-–—to]+\s*\d{1,2}:\d{2})?\s*[:\-–—]?\s*/i, '');
 
-    // Remove leading speaker/section labels while preserving the spoken words after the colon
-    line = line.replace(
-      /^(?:narrator|voice\s*over|voiceover|vo|host|anchor|speaker|hook|re-?hook|twist|body|intro|outro|ending|cta|call\s*to\s*action|script)\s*[:\-–—]\s*/i,
-      ''
-    );
+    // Remove leading speaker/role/section labels while preserving the spoken words after the colon
+    line = line.replace(SINGLE_SPEAKER_LABEL_PREFIX_REGEX, '');
+
+    // Re-check line after stripping speaker prefix in case only an instruction remained
+    if (!line || isNonSpokenInstructionLine(line)) {
+      continue;
+    }
 
     line = line.replace(/\s+/g, ' ').trim();
     if (line) {
@@ -196,7 +253,7 @@ export function sanitizeSpokenNarration(rawText: string): string {
 
   return cleanedLines
     .join(' ')
-    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/\s+([,.;:!?।])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -226,7 +283,7 @@ const VOCAL_CUE_CANONICAL_MAP: Record<string, string> = {
 
 /**
  * Prepares expressive voiceover text for Gemini TTS:
- * - Strips all visual/camera/editing directives, timestamps, and speaker headers.
+ * - Strips all visual/camera/editing/voice-switch directives, timestamps, and speaker headers.
  * - Preserves Unicode emojis (e.g. 😂, 😱, 😢, 🔥) so Gemini's native audio model blends
  *   natural human emotion into the voice.
  * - Preserves and normalizes safe vocal performance tags (e.g. [laughs], (sigh), (whisper),
@@ -258,8 +315,8 @@ export function prepareExpressiveTtsText(rawText: string): string {
 }
 
 /**
- * Produces crystal-clear text for burned-in ASS captions, SRT files, and Whisper word alignment:
- * strips all visual directives, inline vocal tags ([laughs]/[whispering]), and raw Unicode emoji
+ * Produces crystal-clear text for burned-in ASS captions, SRT files, ElevenLabs TTS, and Whisper word alignment:
+ * strips all visual/editing directives, inline vocal tags ([laughs]/[whispering]), and raw Unicode emoji
  * pictographs that can render as empty tofu boxes (□) in Linux/Android subtitle fonts.
  */
 export function sanitizeSubtitleDisplayText(rawText: string): string {
@@ -272,4 +329,3 @@ export function sanitizeSubtitleDisplayText(rawText: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 }
-

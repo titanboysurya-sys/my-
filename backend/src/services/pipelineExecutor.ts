@@ -848,12 +848,15 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       );
       const rawNarrationForScenes =
         latestScript.narration_text || latestScript.script_text || '';
-      const pureVoiceoverForScenes = isMultiSpeakerActive
+      const rawSceneVoiceover = isMultiSpeakerActive
         ? stripMultiSpeakerLabelsForSubtitles(rawNarrationForScenes, voiceCast)
         : parseDelimitedScriptSections(latestScript.narration_text || '').voiceoverScript ||
           parsedFromSavedScript.voiceoverScript ||
           latestScript.narration_text ||
-          latestScript.script_text;
+          latestScript.script_text ||
+          '';
+      const pureVoiceoverForScenes =
+        sanitizeSpokenNarration(rawSceneVoiceover) || rawSceneVoiceover;
       const scriptWordCount = pureVoiceoverForScenes.split(/\s+/).filter(Boolean).length;
       const sceneBreakdownDuration =
         isCustomScriptMode && scriptWordCount >= 6
@@ -1443,11 +1446,17 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         ? expressiveSourceTts
         : sceneJoinedNarration || prepareExpressiveTtsText(cleanNarrationText) || cleanNarrationText;
 
-    const ttsSpokenText = isMultiSpeakerActive
-      ? (isCustomScriptMode
-          ? customScriptRaw
-          : latestScript.narration_text || latestScript.script_text || singleSpeakerTtsText)
-      : singleSpeakerTtsText;
+    let ttsSpokenText = singleSpeakerTtsText;
+    if (isMultiSpeakerActive && voiceCast) {
+      const multiRaw = isCustomScriptMode
+        ? customScriptRaw
+        : latestScript.narration_text || latestScript.script_text || singleSpeakerTtsText;
+      const cleanTurns = parseMultiSpeakerDialogueTurns(multiRaw, voiceCast);
+      ttsSpokenText =
+        cleanTurns.length > 0
+          ? cleanTurns.map((t) => `${t.member.speaker}: ${t.expressiveText}`).join('\n')
+          : singleSpeakerTtsText;
+    }
 
     // =========================================================================
     // STAGE 6: Voice Generation (Gemini TTS / ElevenLabs) — cached on retry

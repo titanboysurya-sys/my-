@@ -3091,6 +3091,84 @@ test('52. AI Script Studio v2 fact-check grounding, style cloner, pacing/hook an
   assert.equal(shortPack.pacingStatus, 'too_short');
 });
 
+test('Hindi/English voice-switch & video-making instructions never leak into narration audio, dialogue turns, or subtitles', async () => {
+  const dirtyScriptWithInstructions = [
+    'Instruction: Video mein pehle dark forest ka scene zoom in karke dikhayein.',
+    'निर्देश: यहाँ लेडीज़ की आवाज़ बदलें और बैकग्राउंड म्यूजिक धीमा रखें।',
+    'वीडियो में क्या करना है: अब बच्चे की आवाज़ में बोलें।',
+    'Voice Change: Ladies voice',
+    'Narrator (deep male voice): एक रात गाँव में अजीब सन्नाटा था।',
+    'Ladies (महिला की आवाज़ में बोलें): सुनो, बाहर कोई खड़ा है!',
+    'Gents (आवाज़ बदलें - पुरुष): अरे डरने की बात नहीं, मैं देखता हूँ।',
+    'लड़का (लड़के की आवाज़): पापा मैं भी साथ चलूँगा! (वीडियो में यहाँ ज़ूम करें)',
+    'यहाँ बच्चे की आवाज़ में बोलें।',
+    'Scene 2: Show flashlight beam in the dark.',
+  ].join('\n');
+
+  // 1. Single-speaker sanitizer & expressive TTS must strip ALL directives, parenthetical voice notes, and prefixes
+  const singleSpoken = prepareExpressiveTtsText(dirtyScriptWithInstructions);
+  assert.ok(!/Instruction|Voice Change|Ladies voice|ज़ूम करें|आवाज़ बदलें|महिला की आवाज़|लड़के की आवाज़|बच्चे की आवाज़|Show flashlight|Scene 2|Ladies:|Gents:|Narrator:|लड़का:/i.test(singleSpoken));
+  assert.ok(singleSpoken.includes('एक रात गाँव में अजीब सन्नाटा था'));
+  assert.ok(singleSpoken.includes('सुनो, बाहर कोई खड़ा है'));
+  assert.ok(singleSpoken.includes('पापा मैं भी साथ चलूँगा'));
+
+  const singleSubtitles = sanitizeSubtitleDisplayText(dirtyScriptWithInstructions);
+  assert.ok(!/Instruction|Ladies|Gents|Narrator|लड़का:|आवाज़/i.test(singleSubtitles));
+  assert.ok(singleSubtitles.includes('एक रात गाँव में अजीब सन्नाटा था'));
+
+  // 2. Multi-speaker parser must drop ALL instruction lines cleanly while routing Ladies/Gents/Boy roles accurately
+  const cast = { ...defaultFamilyStoryVoiceCast(), enabled: true };
+  const turns = parseMultiSpeakerDialogueTurns(dirtyScriptWithInstructions, cast);
+  assert.equal(turns.length, 4, 'Only the 4 real spoken dialogue turns should remain (all instruction lines dropped)');
+  assert.equal(turns[0].member.roleType, 'narrator');
+  assert.equal(turns[1].member.roleType, 'female', 'Ladies should route to female cast voice');
+  assert.equal(turns[2].member.roleType, 'male', 'Gents should route to male cast voice');
+  assert.equal(turns[3].member.roleType, 'child', 'लड़का should route to child cast voice');
+
+  for (const t of turns) {
+    assert.ok(!/महिला की आवाज़|लड़के की आवाज़|आवाज़ बदलें|ज़ूम करें|Instruction|Scene 2/i.test(t.expressiveText));
+    assert.ok(!/महिला की आवाज़|लड़के की आवाज़|आवाज़ बदलें|ज़ूम करें|Instruction|Scene 2/i.test(t.cleanSubtitleText));
+  }
+
+  // 3. Subtitle cleanup in Multi-Speaker mode removes speaker names & instructions completely
+  const multiSubs = stripMultiSpeakerLabelsForSubtitles(dirtyScriptWithInstructions, cast);
+  assert.ok(!/Ladies:|Gents:|Narrator:|लड़का:|आवाज़ बदलें|Instruction/i.test(multiSubs));
+  assert.ok(multiSubs.includes('पापा मैं भी साथ चलूँगा'));
+
+  // 4. Script Studio AI turn sanitizes leaked instructions even if LLM returns them inside script
+  const studioSession: ScriptStudioSession = {
+    id: 'leak-check-session',
+    title: 'Family Mystery',
+    niche: 'Stories',
+    language: 'hi',
+    preferredProvider: 'groq',
+    durationSeconds: 60,
+    currentScript: '',
+    memorySummary: '',
+    factCheckEnabled: false,
+    voiceCast: cast,
+    messages: [],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const mockAiWithLeakedInstructions: AIProviderClient = {
+    name: 'mock-groq',
+    generateJson: async <T>() =>
+      ({
+        reply: 'मैंने 4 आवाज़ों वाली कहानी तैयार कर दी है।',
+        script: dirtyScriptWithInstructions,
+        title: 'गाँव की रात',
+        memorySummary: 'Family mystery story with 4 speakers.',
+      }) as T,
+  };
+
+  const studioRes = await runScriptStudioTurn(mockAiWithLeakedInstructions, studioSession, 'कहानी लिखो');
+  assert.ok(!/Instruction:|Voice Change:|ज़ूम करें|महिला की आवाज़|यहाँ बच्चे की आवाज़/i.test(studioRes.updatedSession.currentScript));
+  assert.ok(studioRes.updatedSession.currentScript.includes('पापा मैं भी साथ चलूँगा'));
+});
+
+
 
 
 

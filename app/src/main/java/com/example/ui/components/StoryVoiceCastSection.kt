@@ -93,10 +93,21 @@ private val CAST_MEMBER_MOOD_OPTIONS = listOf(
 
 private val NON_SPEAKER_DIRECTIVES = setOf(
     "scene", "visual", "visual cue", "visual description", "visual prompt",
-    "b-roll", "broll", "camera", "shot", "footage", "clip", "sfx",
-    "sound", "sound effect", "music", "bgm", "audio cue", "transition",
-    "overlay", "text on screen", "note", "direction", "stage direction",
-    "keyword", "prompt", "title", "hook", "cta"
+    "visual instruction", "visual note", "b-roll", "broll", "camera",
+    "camera angle", "shot", "footage", "clip", "sfx", "sound", "sound effect",
+    "sound cue", "music", "music cue", "bgm", "background", "background music",
+    "audio", "audio cue", "audio note", "audio instruction", "transition",
+    "overlay", "text on screen", "on screen text", "caption", "subtitle",
+    "note", "notes", "direction", "directions", "stage direction",
+    "instruction", "instructions", "editing", "edit", "editing note",
+    "video", "video instruction", "video note", "video cue", "voice",
+    "voice change", "voice switch", "voice note", "voice direction",
+    "voice instruction", "voice modulation", "speaker note", "narration note",
+    "step", "tip", "tips", "timing", "timestamp", "duration", "keyword",
+    "keywords", "prompt", "title", "hook", "cta",
+    "निर्देश", "इंस्ट्रक्शन", "दृश्य", "विजुअल", "वीडियो", "कैमरा", "शॉट",
+    "आवाज़", "आवाज", "वॉइस", "आवाज़ बदलें", "आवाज बदलें", "संगीत", "म्यूजिक",
+    "बैकग्राउंड", "साउंड", "टिप", "सुझाव", "सूचना"
 )
 
 private val SPEAKER_LINE_REGEX = Regex(
@@ -148,12 +159,15 @@ fun countSpokenScriptWords(rawScript: String): Int {
         val match = SPEAKER_LINE_REGEX.matchEntire(line)
         if (match != null) {
             val label = match.groupValues[1].trim().lowercase()
-            if (NON_SPEAKER_DIRECTIVES.contains(label) || Regex("""^scene\s*\d+$""").matches(label)) {
+            if (NON_SPEAKER_DIRECTIVES.contains(label) ||
+                Regex("""^(?:scene|step|part|shot|दृश्य|स्टेप)\s*\d+$""").matches(label) ||
+                Regex("""^(?:visual|video|voice\s*(?:change|switch|note|direction|instruction|modulation)|instruction|editing|edit|camera|bgm|audio|sound|निर्देश|इंस्ट्रक्शन|वीडियो|दृश्य|आवा[जज़]\s*बदल).*""").matches(label)
+            ) {
                 continue
             }
             line = match.groupValues[3].trim()
         }
-        line = line.replace(Regex("""\([^)\n]{1,60}\)"""), " ").trim()
+        line = line.replace(Regex("""\([^)\n]{1,120}\)"""), " ").trim()
         if (line.isNotBlank()) {
             words += line.split(SCRIPT_WORD_SPLIT_REGEX).count { it.isNotBlank() }
         }
@@ -176,7 +190,9 @@ fun detectDialogueSpeakersInScript(rawScript: String): List<String> {
         val lower = rawLabel.lowercase()
         if (rawLabel.length > 28 ||
             NON_SPEAKER_DIRECTIVES.contains(lower) ||
-            Regex("""^(?:scene\s*\d+|\d{1,2})$""").matches(lower)
+            Regex("""^(?:scene|step|part|shot|दृश्य|स्टेप)\s*\d+$""").matches(lower) ||
+            Regex("""^\d{1,2}$""").matches(lower) ||
+            Regex("""^(?:visual|video|voice\s*(?:change|switch|note|direction|instruction|modulation)|instruction|editing|edit|camera|bgm|audio|sound|निर्देश|इंस्ट्रक्शन|वीडियो|दृश्य|आवा[जज़]\s*बदल).*""").matches(lower)
         ) {
             continue
         }
@@ -189,12 +205,14 @@ fun detectDialogueSpeakersInScript(rawScript: String): List<String> {
 
 private fun inferRoleForSpeakerLabel(label: String): String {
     val clean = label.trim().lowercase()
+        .replace(Regex("""\s+(?:ki\s+a+waz|की\s+आवा[जज़]|voice|speaker)\s*$"""), "")
+        .trim()
     return when {
         listOf("narrator", "storyteller", "kathavachak", "कथावाचक", "सूत्रधार", "vo", "host")
             .any { clean.contains(it) } -> "narrator"
-        listOf("child", "kid", "baccha", "bacha", "बच्चा", "बच्ची", "beta", "बेटा", "beti", "बेटी", "boy", "girl", "son", "daughter")
+        listOf("child", "kid", "baccha", "bacha", "बच्चा", "बच्चे", "बच्ची", "beta", "बेटा", "beti", "बेटी", "boy", "ladka", "ladke", "लड़का", "लड़के", "son", "daughter")
             .any { clean.contains(it) } -> "child"
-        listOf("wife", "patni", "पत्नी", "mother", "maa", "माँ", "mom", "woman", "female", "lady", "mahila", "महिला", "औरत", "didi", "sister")
+        listOf("wife", "patni", "पत्नी", "mother", "maa", "माँ", "woman", "female", "lady", "ladies", "लेडीज", "लेडीज़", "mahila", "महिला", "औरत", "ladki", "लड़की", "girl", "didi", "sister")
             .any { clean.contains(it) } -> "female"
         listOf("elder", "grandpa", "grandfather", "dada", "दादा", "grandma", "dadi", "दादी", "baba", "बुजुर्ग", "guru")
             .any { clean.contains(it) } -> "elder"
@@ -260,7 +278,7 @@ fun defaultFamilyStoryCast(enabled: Boolean = true): VoiceCastConfigDto = VoiceC
         ),
         VoiceCastMemberDto(
             speaker = "Husband",
-            aliases = listOf("Pati", "पति", "Man", "Papa"),
+            aliases = listOf("Pati", "पति", "Gents", "जेंट्स", "Man", "Papa"),
             voiceId = "Puck",
             roleType = "male",
             mood = "auto",
@@ -268,7 +286,7 @@ fun defaultFamilyStoryCast(enabled: Boolean = true): VoiceCastConfigDto = VoiceC
         ),
         VoiceCastMemberDto(
             speaker = "Wife",
-            aliases = listOf("Patni", "पत्नी", "Woman", "Maa"),
+            aliases = listOf("Patni", "पत्नी", "Ladies", "लेडीज़", "Girl", "लड़की", "Maa"),
             voiceId = "Aoede",
             roleType = "female",
             mood = "emotional",
@@ -276,7 +294,7 @@ fun defaultFamilyStoryCast(enabled: Boolean = true): VoiceCastConfigDto = VoiceC
         ),
         VoiceCastMemberDto(
             speaker = "Child",
-            aliases = listOf("Kid", "Baccha", "बच्चा", "Beta", "Beti"),
+            aliases = listOf("Kid", "Baccha", "बच्चा", "Boy", "लड़का", "Beta", "Beti"),
             voiceId = "Leda",
             roleType = "child",
             mood = "energetic",

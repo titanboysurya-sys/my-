@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { config } from '../config/env.js';
 import {
+  isNonSpokenInstructionLine,
   prepareExpressiveTtsText,
   sanitizeSpokenNarration,
   sanitizeSubtitleDisplayText,
@@ -238,9 +239,15 @@ const ROLE_SYNONYMS: Record<SpeakerRoleType, string[]> = {
     'dad',
     'man',
     'male',
+    'gents',
+    'gent',
+    'gentleman',
+    'जेंट्स',
+    'मर्द',
+    'पुरुष',
+    'purush',
+    'mard',
     'hero',
-    'ladka',
-    'लड़का',
     'आदमी',
     'bhai',
     'भाई',
@@ -257,6 +264,8 @@ const ROLE_SYNONYMS: Record<SpeakerRoleType, string[]> = {
     'female',
     'lady',
     'ladies',
+    'लेडीज',
+    'लेडीज़',
     'mahila',
     'महिला',
     'औरत',
@@ -272,12 +281,17 @@ const ROLE_SYNONYMS: Record<SpeakerRoleType, string[]> = {
     'baccha',
     'bacha',
     'बच्चा',
+    'बच्चे',
     'बच्ची',
     'beta',
     'बेटा',
     'beti',
     'बेटी',
     'boy',
+    'ladka',
+    'ladke',
+    'लड़का',
+    'लड़के',
     'girl',
     'son',
     'daughter',
@@ -323,36 +337,115 @@ const NON_SPEAKER_DIRECTIVES = new Set([
   'visual cue',
   'visual description',
   'visual prompt',
+  'visual instruction',
+  'visual note',
   'b-roll',
   'broll',
   'camera',
+  'camera angle',
+  'camera move',
   'shot',
   'footage',
   'clip',
   'sfx',
   'sound',
   'sound effect',
+  'sound cue',
   'music',
+  'music cue',
   'bgm',
+  'background',
+  'background music',
+  'audio',
   'audio cue',
+  'audio note',
+  'audio instruction',
   'transition',
   'overlay',
   'text on screen',
+  'on screen text',
+  'caption',
+  'subtitle',
   'note',
+  'notes',
   'direction',
+  'directions',
   'stage direction',
+  'instruction',
+  'instructions',
+  'editing',
+  'edit',
+  'editing note',
+  'video',
+  'video instruction',
+  'video note',
+  'video cue',
+  'voice',
+  'voice change',
+  'voice switch',
+  'voice note',
+  'voice direction',
+  'voice instruction',
+  'voice modulation',
+  'speaker note',
+  'narration note',
+  'step',
+  'tip',
+  'tips',
+  'timing',
+  'timestamp',
+  'duration',
   'keyword',
+  'keywords',
   'prompt',
   'title',
   'hook',
   'cta',
+  'निर्देश',
+  'इंस्ट्रक्शन',
+  'दृश्य',
+  'विजुअल',
+  'वीडियो',
+  'कैमरा',
+  'शॉट',
+  'आवाज़',
+  'आवाज',
+  'वॉइस',
+  'आवाज़ बदलें',
+  'आवाज बदलें',
+  'संगीत',
+  'म्यूजिक',
+  'बैकग्राउंड',
+  'साउंड',
+  'टिप',
+  'सुझाव',
+  'सूचना',
 ]);
+
+function isNonSpeakerDirectiveLabel(rawLabel: string): boolean {
+  const lower = rawLabel.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!lower) return true;
+  if (NON_SPEAKER_DIRECTIVES.has(lower)) return true;
+  if (/^(?:scene|step|part|shot|दृश्य|स्टेप)\s*\d+$/i.test(lower)) return true;
+  if (/^\d{1,2}$/.test(lower)) return true;
+  if (
+    /^(?:visual|video|voice\s*(?:change|switch|note|direction|instruction|modulation)|instruction|editing|edit|camera|bgm|audio\s*(?:cue|note)|sound\s*(?:cue|effect)|निर्देश|इंस्ट्रक्शन|वीडियो|दृश्य|आवा[जज़]\s*बदल)/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export function resolveCastMemberForSpeaker(
   speakerLabel: string,
   cast: VoiceCastConfig
 ): VoiceCastMember {
-  const clean = speakerLabel.trim().toLowerCase();
+  const cleanRaw = speakerLabel.trim().toLowerCase();
+  const clean = cleanRaw
+    .replace(/\s+(?:ki\s+a+waz|की\s+आवा[जज़]|voice|speaker)\s*$/i, '')
+    .trim();
   const narratorFallback =
     cast.members.find((m) => m.roleType === 'narrator') || cast.members[0];
 
@@ -360,14 +453,14 @@ export function resolveCastMemberForSpeaker(
 
   // 1. Exact speaker name match
   for (const member of cast.members) {
-    if (member.speaker.trim().toLowerCase() === clean) {
+    if (member.speaker.trim().toLowerCase() === clean || member.speaker.trim().toLowerCase() === cleanRaw) {
       return member;
     }
   }
 
   // 2. Explicit alias match
   for (const member of cast.members) {
-    if (member.aliases?.some((a) => a.trim().toLowerCase() === clean)) {
+    if (member.aliases?.some((a) => a.trim().toLowerCase() === clean || a.trim().toLowerCase() === cleanRaw)) {
       return member;
     }
   }
@@ -468,9 +561,10 @@ export function parseMultiSpeakerDialogueTurns(
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    // Skip pure section headers, markdown dividers, or standalone [Visual: ...] / [Scene: ...] lines
+    // Skip pure section headers, markdown dividers, or standalone stage/editing instruction lines
     if (/^(?:={2,}|-{2,}|#{1,4})\s*$/.test(trimmed)) continue;
     if (BRACKETED_STAGE_DIRECTIVE_REGEX.test(trimmed)) continue;
+    if (isNonSpokenInstructionLine(trimmed)) continue;
 
     let lineBody = trimmed;
     let inlineEmotionPrefix = '';
@@ -478,16 +572,11 @@ export function parseMultiSpeakerDialogueTurns(
     const speakerMatch = trimmed.match(SPEAKER_LINE_REGEX);
     if (speakerMatch) {
       const candidateLabel = speakerMatch[1].trim();
-      const lowerLabel = candidateLabel.toLowerCase();
       const parenHint = (speakerMatch[2] || '').trim().toLowerCase();
       const restOfLine = speakerMatch[3].trim();
 
-      // Skip production directives like "Visual: ..." or "Scene 1: ..."
-      if (
-        NON_SPEAKER_DIRECTIVES.has(lowerLabel) ||
-        /^scene\s*\d+$/i.test(lowerLabel) ||
-        /^\d{1,2}$/.test(lowerLabel)
-      ) {
+      // Skip production directives like "Visual: ...", "Instruction: ...", "निर्देश: ...", "Scene 1: ..."
+      if (isNonSpeakerDirectiveLabel(candidateLabel)) {
         continue;
       }
 
@@ -504,6 +593,8 @@ export function parseMultiSpeakerDialogueTurns(
         }
       }
     }
+
+    if (!lineBody || isNonSpokenInstructionLine(lineBody)) continue;
 
     const expressive = prepareExpressiveTtsText(`${inlineEmotionPrefix}${lineBody}`);
     const cleanSub = sanitizeSubtitleDisplayText(lineBody);
@@ -573,13 +664,17 @@ export function stripMultiSpeakerLabelsForSubtitles(
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
     if (BRACKETED_STAGE_DIRECTIVE_REGEX.test(trimmed)) continue;
+    if (isNonSpokenInstructionLine(trimmed)) continue;
     const m = trimmed.match(SPEAKER_LINE_REGEX);
     if (m) {
-      const lbl = m[1].trim().toLowerCase();
-      if (NON_SPEAKER_DIRECTIVES.has(lbl) || /^scene\s*\d+$/i.test(lbl)) {
+      const lbl = m[1].trim();
+      if (isNonSpeakerDirectiveLabel(lbl)) {
         continue;
       }
-      cleaned.push(m[3].trim());
+      const rest = m[3].trim();
+      if (rest && !isNonSpokenInstructionLine(rest)) {
+        cleaned.push(rest);
+      }
     } else {
       cleaned.push(trimmed);
     }
@@ -877,7 +972,8 @@ export function buildMultiSpeakerScriptPromptInstructions(cast: VoiceCastConfig)
     'RULES:',
     '- Every single spoken line MUST begin with one of the exact speaker names above followed by a colon (:).',
     '- Let the Narrator set the scene/tension and let characters speak directly to each other in crisp, natural conversational lines.',
-    '- NEVER add [Visual: ...] or (camera zoom) lines. Expressive emojis (😂😱🔥😢) and vocal cues ([laughs], [whispering], [gasp], [sigh]) are encouraged!',
+    '- NEVER include instructions about how/when to switch voices (NO "(ladies voice)", NO "(boy voice)", NO "(आवाज़ बदलें)"), NO [Visual: ...], NO (camera zoom), NO editing/timing notes inside the dialogue script — write ONLY the pure spoken words!',
+    '- Expressive emojis (😂😱🔥😢) and concise vocal cues ([laughs], [whispering], [gasp], [sigh]) are welcome inside dialogue where natural.',
     '- Keep the EXACT same character names across every part/episode of this series so their voices stay 100% consistent.',
   ].join('\n');
 }

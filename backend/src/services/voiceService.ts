@@ -1298,9 +1298,14 @@ async function generateWithGeminiTts(
     return { buffer: pacedWav, ext: 'wav', mimeType: 'audio/wav' };
   }
 
-  const styledText = req.roleType
-    ? buildRoleVocalDirectionPrompt(req.roleType, voiceMood, pureSpokenText)
-    : buildGeminiTtsStylePrompt(voiceMood, pureSpokenText);
+  // When a turn already has a Multi-Speaker prebuilt voice + FFmpeg role formant filter,
+  // OR voiceMood is auto, OR the narration uses non-Latin script (e.g. Hindi Devanagari),
+  // send PURE spoken text without any English wrapper sentence so Gemini TTS NEVER speaks instructions aloud.
+  const containsNonLatinScript = /[^\u0000-\u024F\s\p{P}\p{S}\d]/u.test(pureSpokenText);
+  const styledText =
+    req.roleType || voiceMood === 'auto' || containsNonLatinScript
+      ? pureSpokenText
+      : buildGeminiTtsStylePrompt(voiceMood, pureSpokenText);
 
   const requestBody = JSON.stringify({
     contents: [

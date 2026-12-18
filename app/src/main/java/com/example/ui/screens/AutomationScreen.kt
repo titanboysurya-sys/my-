@@ -52,18 +52,25 @@ import androidx.compose.ui.unit.dp
 import com.example.core.database.CachedYouTubeChannelEntity
 import com.example.core.datastore.StudioAppSettings
 import com.example.core.network.CreateProjectRequest
+import com.example.core.network.SavedVoiceCastPresetDto
 import com.example.core.network.UpdateScheduleRequest
+import com.example.core.network.VoiceCastConfigDto
 import com.example.ui.components.COMMON_TIMEZONES
 import com.example.ui.components.STUDIO_SUBTITLE_PRESETS
 import com.example.ui.components.StatusPill
+import com.example.ui.components.StoryVoiceCastSection
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.components.StudioTimePickerDialog
 import com.example.ui.components.ViralProductionControlsSection
 import com.example.ui.components.VoiceSelectorSection
 import com.example.ui.components.defaultCountryForLanguage
+import com.example.ui.components.defaultFamilyStoryCast
 import com.example.ui.components.format24hTo12hDisplay
 import com.example.ui.components.formatHourMinute24
 import com.example.ui.components.formatIsoToLocalDisplay
+import com.example.ui.components.parseVoiceCastFromWireMap
+import com.example.ui.components.voiceCastToWireMap
+import com.example.ui.i18n.rememberStudioCopy
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.StudioEmerald
@@ -100,7 +107,35 @@ private data class ChannelAutopilotProfile(
     val hookBannerEnabled: Boolean = true,
     val strictScriptGate: Boolean = true,
     val requireScriptApproval: Boolean = false,
+    val voiceCast: VoiceCastConfigDto = defaultFamilyStoryCast(enabled = false),
+    val visualMode: String = "auto_hybrid",
+    val visualArtStyle: String = "auto",
+    val characterBible: String = "",
+    val seriesEnabled: Boolean = false,
+    val seriesTitle: String = "",
+    val seriesTotalParts: Int = 5,
+    val seriesCurrentPart: Int = 1,
+    val seriesPreviousSummary: String = "",
     val nextRunAt: String? = null
+)
+
+private fun parseSeriesMap(raw: Any?): TupleSeriesState {
+    val m = raw as? Map<*, *> ?: return TupleSeriesState()
+    return TupleSeriesState(
+        enabled = m["enabled"] as? Boolean ?: false,
+        title = m["seriesTitle"]?.toString().orEmpty(),
+        totalParts = (m["totalParts"] as? Number)?.toInt()?.coerceIn(2, 12) ?: 5,
+        currentPart = (m["currentPart"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1,
+        previousSummary = m["previousSummary"]?.toString().orEmpty()
+    )
+}
+
+private data class TupleSeriesState(
+    val enabled: Boolean = false,
+    val title: String = "",
+    val totalParts: Int = 5,
+    val currentPart: Int = 1,
+    val previousSummary: String = ""
 )
 
 private fun parseChannelSchedules(
@@ -121,6 +156,8 @@ private fun parseChannelSchedules(
             ?.takeIf { it.isNotEmpty() }
             ?: setOf("mon", "tue", "wed", "thu", "fri", "sat", "sun")
         val lang = m["language"]?.toString()?.ifBlank { "en" } ?: "en"
+        val parsedSeries = parseSeriesMap(m["seriesConfig"])
+        val parsedCast = parseVoiceCastFromWireMap(m["voiceCast"]) ?: defaultFamilyStoryCast(enabled = false)
         result[cid] = ChannelAutopilotProfile(
             channelId = cid,
             channelName = m["channelName"]?.toString() ?: "YouTube Channel",
@@ -150,42 +187,79 @@ private fun parseChannelSchedules(
             hookBannerEnabled = m["hookBannerEnabled"] as? Boolean ?: true,
             strictScriptGate = m["strictScriptGate"] as? Boolean ?: true,
             requireScriptApproval = m["requireScriptApproval"] as? Boolean ?: false,
+            voiceCast = parsedCast,
+            visualMode = m["visualMode"]?.toString()?.ifBlank { "auto_hybrid" } ?: "auto_hybrid",
+            visualArtStyle = m["visualArtStyle"]?.toString()?.ifBlank { "auto" } ?: "auto",
+            characterBible = m["characterBible"]?.toString().orEmpty(),
+            seriesEnabled = parsedSeries.enabled,
+            seriesTitle = parsedSeries.title,
+            seriesTotalParts = parsedSeries.totalParts,
+            seriesCurrentPart = parsedSeries.currentPart,
+            seriesPreviousSummary = parsedSeries.previousSummary,
             nextRunAt = m["nextRunAt"]?.toString()
         )
     }
     return result
 }
 
-private fun ChannelAutopilotProfile.toWireMap(): Map<String, Any> = mapOf(
-    "channelId" to channelId,
-    "channelName" to channelName,
-    "enabled" to enabled,
-    "niche" to niche,
-    "language" to language,
-    "audienceCountry" to audienceCountry,
-    "videoFormat" to videoFormat,
-    "durationSeconds" to durationSeconds,
-    "videosPerDay" to publishingTimes.size.coerceAtLeast(1),
-    "publishingTimes" to publishingTimes,
-    "daysOfWeek" to daysOfWeek.toList(),
-    "timezone" to timezone,
-    "voiceProvider" to voiceProvider,
-    "voiceId" to voiceId,
-    "subtitleStyle" to subtitleStyle,
-    "autoPublish" to autoPublish,
-    "uploadPrivacy" to uploadPrivacy,
-    "preferredTopics" to preferredTopics.split(",").map { it.trim() }.filter { it.isNotBlank() },
-    "avoidedTopics" to avoidedTopics.split(",").map { it.trim() }.filter { it.isNotBlank() },
-    "editingPace" to editingPace,
-    "bgmMood" to bgmMood,
-    "sfxEnabled" to sfxEnabled,
-    "colorGrade" to colorGrade,
-    "whisperSync" to whisperSync,
-    "hookStyle" to hookStyle,
-    "hookBannerEnabled" to hookBannerEnabled,
-    "strictScriptGate" to strictScriptGate,
-    "requireScriptApproval" to requireScriptApproval
-)
+private fun buildSeriesConfigWireMap(
+    enabled: Boolean,
+    title: String,
+    totalParts: Int,
+    currentPart: Int,
+    previousSummary: String
+): Map<String, Any> = buildMap {
+    put("enabled", enabled)
+    if (title.isNotBlank()) put("seriesTitle", title.trim())
+    put("totalParts", totalParts.coerceIn(2, 12))
+    put("currentPart", currentPart.coerceAtLeast(1))
+    if (previousSummary.isNotBlank()) put("previousSummary", previousSummary.trim())
+}
+
+private fun ChannelAutopilotProfile.toWireMap(): Map<String, Any> = buildMap {
+    put("channelId", channelId)
+    put("channelName", channelName)
+    put("enabled", enabled)
+    put("niche", niche)
+    put("language", language)
+    put("audienceCountry", audienceCountry)
+    put("videoFormat", videoFormat)
+    put("durationSeconds", durationSeconds)
+    put("videosPerDay", publishingTimes.size.coerceAtLeast(1))
+    put("publishingTimes", publishingTimes)
+    put("daysOfWeek", daysOfWeek.toList())
+    put("timezone", timezone)
+    put("voiceProvider", voiceProvider)
+    put("voiceId", voiceId)
+    put("subtitleStyle", subtitleStyle)
+    put("autoPublish", autoPublish)
+    put("uploadPrivacy", uploadPrivacy)
+    put("preferredTopics", preferredTopics.split(",").map { it.trim() }.filter { it.isNotBlank() })
+    put("avoidedTopics", avoidedTopics.split(",").map { it.trim() }.filter { it.isNotBlank() })
+    put("editingPace", editingPace)
+    put("bgmMood", bgmMood)
+    put("sfxEnabled", sfxEnabled)
+    put("colorGrade", colorGrade)
+    put("whisperSync", whisperSync)
+    put("hookStyle", hookStyle)
+    put("hookBannerEnabled", hookBannerEnabled)
+    put("strictScriptGate", strictScriptGate)
+    put("requireScriptApproval", requireScriptApproval)
+    put("voiceCast", voiceCastToWireMap(voiceCast))
+    put("visualMode", visualMode)
+    put("visualArtStyle", visualArtStyle)
+    if (characterBible.isNotBlank()) put("characterBible", characterBible.trim())
+    put(
+        "seriesConfig",
+        buildSeriesConfigWireMap(
+            enabled = seriesEnabled,
+            title = seriesTitle,
+            totalParts = seriesTotalParts,
+            currentPart = seriesCurrentPart,
+            previousSummary = seriesPreviousSummary
+        )
+    )
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -194,13 +268,18 @@ fun AutomationScreen(
     settings: StudioAppSettings = StudioAppSettings(),
     voiceState: VoiceSettingsUiState = VoiceSettingsUiState(),
     channels: List<CachedYouTubeChannelEntity> = emptyList(),
+    savedVoiceCastPresets: List<SavedVoiceCastPresetDto> = emptyList(),
     onPreviewVoice: (voiceId: String, provider: String, language: String, speed: Double) -> Unit = { _, _, _, _ -> },
+    onPreviewCastMember: (voiceId: String, provider: String, language: String, speed: Double, roleType: String, mood: String) -> Unit = { _, _, _, _, _, _ -> },
     onStopVoicePreview: () -> Unit = {},
     onOpenVoiceStudio: () -> Unit = {},
+    onSaveVoiceCastPreset: (name: String, cast: VoiceCastConfigDto) -> Unit = { _, _ -> },
+    onDeleteVoiceCastPreset: (String) -> Unit = {},
     onSaveSchedule: (UpdateScheduleRequest) -> Unit,
     onToggleAutomation: (Boolean) -> Unit,
     onGenerateNow: (CreateProjectRequest) -> Unit
 ) {
+    val copy = rememberStudioCopy(settings.uiLanguage)
     val existing = uiState.schedule
     val existingPrefs = existing?.preferences ?: emptyMap()
     val savedChannelMap = remember(existing) { parseChannelSchedules(existingPrefs) }
@@ -263,8 +342,8 @@ fun AutomationScreen(
     ) {
         item {
             StudioSectionHeader(
-                title = "Cloud Autopilot",
-                subtitle = "Runs 24/7 in the cloud on your exact local schedule with separate channel profiles",
+                title = copy.autopilotTitle,
+                subtitle = copy.autopilotSubtitle,
                 trailing = {
                     StatusPill(status = if (masterEnabled) "ACTIVE" else "PAUSED")
                 }
@@ -301,7 +380,7 @@ fun AutomationScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
-                                Text("Enable Cloud Autopilot", style = MaterialTheme.typography.titleMedium)
+                                Text(copy.enableAutopilotTitle, style = MaterialTheme.typography.titleMedium)
                                 Text(
                                     text = nextRunDisplay?.let { "Next run: $it" }
                                         ?: "Save schedule below to activate your next slot",
@@ -332,12 +411,34 @@ fun AutomationScreen(
                                 .map { it.trim() }
                                 .filter { it.isNotBlank() }
                                 .takeIf { it.isNotEmpty() }
+                            val cleanSeriesTitle = form.seriesTitle.trim().ifBlank { "${form.niche} Chronicles" }
+                            val curPart = form.seriesCurrentPart.coerceIn(1, form.seriesTotalParts)
+                            val manualSeriesContext = if (form.seriesEnabled) {
+                                buildString {
+                                    append("SERIES: \"$cleanSeriesTitle\" — EPISODE $curPart OF ${form.seriesTotalParts}. ")
+                                    if (curPart > 1 && form.seriesPreviousSummary.isNotBlank()) {
+                                        append("Previous episode recap: ${form.seriesPreviousSummary.trim()} ")
+                                    }
+                                    if (curPart >= form.seriesTotalParts) {
+                                        append("Deliver a complete climax and finale resolution.")
+                                    } else {
+                                        append("End with a cliffhanger leading straight into Part ${curPart + 1}.")
+                                    }
+                                }
+                            } else null
 
                             onGenerateNow(
                                 CreateProjectRequest(
-                                    title = selectedChannel?.let { "Auto ${form.niche} (${it.channelName})" }
-                                        ?: "Auto ${form.niche} Video",
-                                    topic = "auto",
+                                    title = when {
+                                        form.seriesEnabled -> "$cleanSeriesTitle — Part $curPart/${form.seriesTotalParts}"
+                                        selectedChannel != null -> "Auto ${form.niche} (${selectedChannel.channelName})"
+                                        else -> "Auto ${form.niche} Video"
+                                    },
+                                    topic = if (form.seriesEnabled) {
+                                        if (curPart == 1) cleanSeriesTitle else "$cleanSeriesTitle (Part $curPart of ${form.seriesTotalParts})"
+                                    } else {
+                                        "auto"
+                                    },
                                     niche = form.niche,
                                     language = form.language,
                                     audienceCountry = form.audienceCountry,
@@ -347,6 +448,8 @@ fun AutomationScreen(
                                     voiceProvider = form.voiceProvider,
                                     voiceId = form.voiceId,
                                     subtitlePreset = form.subtitleStyle,
+                                    visualMode = form.visualMode,
+                                    visualArtStyle = form.visualArtStyle,
                                     autoUpload = form.autoPublish,
                                     reviewBeforeUpload = !form.autoPublish,
                                     privacyStatus = form.uploadPrivacy,
@@ -359,8 +462,11 @@ fun AutomationScreen(
                                     whisperSync = form.whisperSync,
                                     hookStyle = form.hookStyle,
                                     hookBannerEnabled = form.hookBannerEnabled,
+                                    characterBible = form.characterBible.trim().takeIf { it.isNotBlank() },
+                                    seriesContext = manualSeriesContext,
                                     watermarkEnabled = settings.watermarkEnabled,
                                     outroBrandingEnabled = settings.watermarkEnabled,
+                                    voiceCast = form.voiceCast.takeIf { it.enabled && it.members.size >= 2 },
                                     strictScriptGate = form.strictScriptGate,
                                     requireScriptApproval = form.requireScriptApproval,
                                     preferredTopics = prefList,
@@ -376,8 +482,8 @@ fun AutomationScreen(
                         Icon(Icons.Rounded.Bolt, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            selectedChannel?.let { "Generate Now for ${it.channelName}" }
-                                ?: "Generate Now Using Autopilot Profile"
+                            selectedChannel?.let { "${copy.generateNowBtn} (${it.channelName})" }
+                                ?: copy.generateNowBtn
                         )
                     }
                 }
@@ -861,6 +967,72 @@ fun AutomationScreen(
             }
         }
 
+        // Multi-Speaker Voice Cast for Scheduled Stories
+        item {
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(
+                    1.dp,
+                    if (form.voiceCast.enabled) StudioEmerald.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(copy.multiSpeakerCardTitle, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = copy.multiSpeakerCardDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    StoryVoiceCastSection(
+                        voiceCast = form.voiceCast,
+                        voices = voiceState.voices,
+                        onVoiceCastChange = { form.voiceCast = it },
+                        onPreviewMember = { vid, roleType, mood, spd ->
+                            onPreviewCastMember(vid, form.voiceProvider, form.language, spd, roleType, mood)
+                        },
+                        previewingVoiceId = voiceState.previewingVoiceId,
+                        playingVoiceId = voiceState.playingVoiceId,
+                        onStopPreview = onStopVoicePreview,
+                        seriesLockBadge = form.seriesEnabled,
+                        savedPresets = savedVoiceCastPresets,
+                        onSaveCastPreset = onSaveVoiceCastPreset,
+                        onDeleteCastPreset = onDeleteVoiceCastPreset
+                    )
+                }
+            }
+        }
+
+        // Continuous Multi-Part Story Series + Smooth Motion AI Visuals
+        item {
+            AutopilotSeriesAndVisualsCard(
+                copy = copy,
+                seriesEnabled = form.seriesEnabled,
+                seriesTitle = form.seriesTitle,
+                seriesTotalParts = form.seriesTotalParts,
+                seriesCurrentPart = form.seriesCurrentPart,
+                seriesPreviousSummary = form.seriesPreviousSummary,
+                visualMode = form.visualMode,
+                visualArtStyle = form.visualArtStyle,
+                characterBible = form.characterBible,
+                onSeriesEnabledChange = { form.seriesEnabled = it },
+                onSeriesTitleChange = { form.seriesTitle = it },
+                onSeriesTotalPartsChange = { form.seriesTotalParts = it },
+                onResetSeriesPart = {
+                    form.seriesCurrentPart = 1
+                    form.seriesPreviousSummary = ""
+                },
+                onSmoothAiVisualsChange = { enabled ->
+                    form.visualMode = if (enabled) "ai_images" else "auto_hybrid"
+                },
+                onVisualArtStyleChange = { form.visualArtStyle = it },
+                onCharacterBibleChange = { form.characterBible = it }
+            )
+        }
+
         // Save Schedule Button
         item {
             Button(
@@ -901,15 +1073,37 @@ fun AutomationScreen(
                             hookStyle = form.hookStyle,
                             hookBannerEnabled = form.hookBannerEnabled,
                             strictScriptGate = form.strictScriptGate,
-                            requireScriptApproval = form.requireScriptApproval
+                            requireScriptApproval = form.requireScriptApproval,
+                            voiceCast = form.voiceCast,
+                            visualMode = form.visualMode,
+                            visualArtStyle = form.visualArtStyle,
+                            characterBible = form.characterBible,
+                            seriesEnabled = form.seriesEnabled,
+                            seriesTitle = form.seriesTitle,
+                            seriesTotalParts = form.seriesTotalParts,
+                            seriesCurrentPart = form.seriesCurrentPart,
+                            seriesPreviousSummary = form.seriesPreviousSummary
                         )
                     }
+
+                    val seriesWireMap = buildSeriesConfigWireMap(
+                        enabled = form.seriesEnabled,
+                        title = form.seriesTitle,
+                        totalParts = form.seriesTotalParts,
+                        currentPart = form.seriesCurrentPart,
+                        previousSummary = form.seriesPreviousSummary
+                    )
 
                     val prefsPayload = mutableMapOf<String, Any>(
                         "topic_preferences" to form.preferredTopics.split(",").map { it.trim() }.filter { it.isNotBlank() },
                         "avoided_topics" to form.avoidedTopics.split(",").map { it.trim() }.filter { it.isNotBlank() },
                         "voice_provider" to form.voiceProvider,
                         "voice_id" to form.voiceId,
+                        "voice_cast" to voiceCastToWireMap(form.voiceCast),
+                        "visual_mode" to form.visualMode,
+                        "visual_art_style" to form.visualArtStyle,
+                        "character_bible" to form.characterBible.trim(),
+                        "series_config" to seriesWireMap,
                         "subtitle_style" to form.subtitleStyle,
                         "upload_privacy" to form.uploadPrivacy,
                         "auto_publish" to form.autoPublish,
@@ -957,8 +1151,8 @@ fun AutomationScreen(
                 Icon(Icons.Rounded.Save, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    selectedChannel?.let { "Save Schedule for ${it.channelName}" }
-                        ?: "Save Autopilot Configuration"
+                    selectedChannel?.let { "${copy.saveScheduleBtn} (${it.channelName})" }
+                        ?: copy.saveScheduleBtn
                 )
             }
             Spacer(modifier = Modifier.height(16.dp))
@@ -993,6 +1187,15 @@ private class AutomationFormState(
     hookBannerEnabled: Boolean,
     strictScriptGate: Boolean,
     requireScriptApproval: Boolean,
+    voiceCast: VoiceCastConfigDto,
+    visualMode: String,
+    visualArtStyle: String,
+    characterBible: String,
+    seriesEnabled: Boolean,
+    seriesTitle: String,
+    seriesTotalParts: Int,
+    seriesCurrentPart: Int,
+    seriesPreviousSummary: String,
     maxConcurrentJobs: Int,
     maxRetries: Int
 ) {
@@ -1021,6 +1224,15 @@ private class AutomationFormState(
     var hookBannerEnabled by mutableStateOf(hookBannerEnabled)
     var strictScriptGate by mutableStateOf(strictScriptGate)
     var requireScriptApproval by mutableStateOf(requireScriptApproval)
+    var voiceCast by mutableStateOf(voiceCast)
+    var visualMode by mutableStateOf(visualMode)
+    var visualArtStyle by mutableStateOf(visualArtStyle)
+    var characterBible by mutableStateOf(characterBible)
+    var seriesEnabled by mutableStateOf(seriesEnabled)
+    var seriesTitle by mutableStateOf(seriesTitle)
+    var seriesTotalParts by mutableIntStateOf(seriesTotalParts)
+    var seriesCurrentPart by mutableIntStateOf(seriesCurrentPart)
+    var seriesPreviousSummary by mutableStateOf(seriesPreviousSummary)
     var maxConcurrentJobs by mutableIntStateOf(maxConcurrentJobs)
     var maxRetries by mutableIntStateOf(maxRetries)
 }
@@ -1045,6 +1257,11 @@ private fun buildAutomationFormState(
             }
         }
         ?: "mrbeast"
+
+    val globalSeries = parseSeriesMap(existingPrefs["series_config"])
+    val resolvedCast = activeSavedChannel?.voiceCast
+        ?: parseVoiceCastFromWireMap(existingPrefs["voice_cast"])
+        ?: defaultFamilyStoryCast(enabled = false)
 
     return AutomationFormState(
         channelEnabled = activeSavedChannel?.enabled ?: true,
@@ -1099,6 +1316,20 @@ private fun buildAutomationFormState(
             ?: (existingPrefs["strict_script_gate"] as? Boolean ?: true),
         requireScriptApproval = activeSavedChannel?.requireScriptApproval
             ?: (existingPrefs["require_script_approval"] as? Boolean ?: false),
+        voiceCast = resolvedCast,
+        visualMode = activeSavedChannel?.visualMode
+            ?: existingPrefs["visual_mode"]?.toString()?.ifBlank { "auto_hybrid" }
+            ?: "auto_hybrid",
+        visualArtStyle = activeSavedChannel?.visualArtStyle
+            ?: existingPrefs["visual_art_style"]?.toString()?.ifBlank { "auto" }
+            ?: "auto",
+        characterBible = activeSavedChannel?.characterBible
+            ?: existingPrefs["character_bible"]?.toString().orEmpty(),
+        seriesEnabled = activeSavedChannel?.seriesEnabled ?: globalSeries.enabled,
+        seriesTitle = activeSavedChannel?.seriesTitle ?: globalSeries.title,
+        seriesTotalParts = activeSavedChannel?.seriesTotalParts ?: globalSeries.totalParts,
+        seriesCurrentPart = activeSavedChannel?.seriesCurrentPart ?: globalSeries.currentPart,
+        seriesPreviousSummary = activeSavedChannel?.seriesPreviousSummary ?: globalSeries.previousSummary,
         maxConcurrentJobs = (existingPrefs["max_concurrent_jobs"] as? Number)?.toInt() ?: 1,
         maxRetries = (existingPrefs["max_retries"] as? Number)?.toInt() ?: 3
     )

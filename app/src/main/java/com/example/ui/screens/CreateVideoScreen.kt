@@ -2,7 +2,11 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,8 +16,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -22,12 +33,16 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,7 +78,11 @@ import com.example.ui.components.defaultCountryForLanguage
 import com.example.ui.components.defaultFamilyStoryCast
 import com.example.ui.components.deserializeVoiceCastFromJson
 import com.example.ui.components.serializeVoiceCastToJson
+import com.example.ui.i18n.UiLanguageTogglePill
+import com.example.ui.i18n.rememberStudioCopy
+import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
+import com.example.ui.theme.StudioEmerald
 import com.example.ui.viewmodel.ScriptDraftTransfer
 import com.example.ui.viewmodel.StudioUiState
 import com.example.ui.viewmodel.VoiceSettingsUiState
@@ -91,7 +110,7 @@ val STUDIO_CONTENT_STYLES = listOf(
     "documentary", "cartoon", "storytelling", "fast_facts", "explainer", "news_brief", "cinematic"
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CreateVideoScreen(
     settings: StudioAppSettings,
@@ -118,9 +137,14 @@ fun CreateVideoScreen(
     onSaveVoiceCastPreset: (name: String, cast: VoiceCastConfigDto) -> Unit = { _, _ -> },
     onDeleteVoiceCastPreset: (String) -> Unit = {},
     onNotifyUser: (message: String, isError: Boolean) -> Unit = { _, _ -> },
+    onSwitchUiLanguage: (String) -> Unit = {},
+    onToggleQuickCreateMode: (Boolean) -> Unit = {},
     onGenerateVideo: (CreateProjectRequest) -> Unit,
     onGenerateBulkSeries: (BulkCreateProjectsRequest) -> Unit = {}
 ) {
+    val copy = rememberStudioCopy(settings.uiLanguage)
+    val isQuickMode = settings.quickCreateMode
+    var showProControlsInQuick by rememberSaveable { mutableStateOf(false) }
     var scriptMode by rememberSaveable { mutableStateOf("ai") }
     var customScript by rememberSaveable { mutableStateOf("") }
     var customScriptError by rememberSaveable { mutableStateOf(false) }
@@ -289,9 +313,70 @@ fun CreateVideoScreen(
     ) {
         item {
             StudioSectionHeader(
-                title = "Create Automated Video",
-                subtitle = "Enter a topic manually, paste your own script, or batch-queue a 2-7 episode series"
+                title = copy.createHeaderTitle,
+                subtitle = copy.createHeaderSubtitle,
+                trailing = {
+                    UiLanguageTogglePill(
+                        currentUiLanguage = settings.uiLanguage,
+                        onSelectLanguage = onSwitchUiLanguage
+                    )
+                }
             )
+        }
+
+        item {
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(
+                    1.dp,
+                    if (isQuickMode) PipelineCyan.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = isQuickMode,
+                            onClick = { onToggleQuickCreateMode(true) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.FlashOn,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(copy.quickModeLabel) },
+                            modifier = Modifier.testTag("create_quick_mode_chip")
+                        )
+                        FilterChip(
+                            selected = !isQuickMode,
+                            onClick = { onToggleQuickCreateMode(false) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(copy.proModeLabel) },
+                            modifier = Modifier.testTag("create_pro_mode_chip")
+                        )
+                    }
+                    if (isQuickMode) {
+                        Text(
+                            text = copy.quickModeHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
         }
 
         item {
@@ -372,6 +457,121 @@ fun CreateVideoScreen(
             )
         }
 
+        if (isQuickMode) {
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, StudioEmerald.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(
+                                selected = !voiceCast.enabled,
+                                onClick = { updateVoiceCast(voiceCast.copy(enabled = false)) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text(copy.quickVoiceSingleLabel) },
+                                modifier = Modifier.testTag("create_quick_voice_single")
+                            )
+                            FilterChip(
+                                selected = voiceCast.enabled,
+                                onClick = {
+                                    val cast = if (voiceCast.members.size >= 2) {
+                                        voiceCast.copy(enabled = true)
+                                    } else {
+                                        defaultFamilyStoryCast(enabled = true)
+                                    }
+                                    updateVoiceCast(cast)
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text(copy.quickVoiceMultiLabel) },
+                                modifier = Modifier.testTag("create_quick_voice_multi")
+                            )
+                        }
+
+                        if (voiceCast.enabled) {
+                            Text(
+                                text = voiceCast.members.joinToString(" • ") { "${it.speaker} (${it.voiceId})" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioEmerald
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = PipelineCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = copy.quickVisualMotionTitle,
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = copy.quickVisualMotionDesc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = selectedVisualMode == "ai_images",
+                                onCheckedChange = { enabled ->
+                                    selectedVisualMode = if (enabled) "ai_images" else "auto_hybrid"
+                                    if (enabled && selectedVisualArtStyle == "auto") {
+                                        selectedVisualArtStyle = when {
+                                            selectedNiche.equals("Cartoon", true) || selectedNiche.equals("Stories", true) -> "3d_pixar"
+                                            selectedNiche.equals("History", true) || selectedNiche.equals("Documentary", true) -> "vintage_documentary"
+                                            else -> "auto"
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("create_quick_smooth_visuals_switch")
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { showProControlsInQuick = !showProControlsInQuick },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("create_expand_pro_controls")
+                        ) {
+                            Icon(
+                                imageVector = if (showProControlsInQuick) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (showProControlsInQuick) copy.quickHideProLabel else copy.quickShowProLabel)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!isQuickMode || showProControlsInQuick) {
         item {
             Card(
                 shape = MaterialTheme.shapes.medium,
@@ -595,6 +795,7 @@ fun CreateVideoScreen(
                 )
             }
         }
+        }
 
         item {
             val bulkTopicsCount = remember(bulkTopicsText) {
@@ -768,7 +969,7 @@ fun CreateVideoScreen(
                         color = MaterialTheme.colorScheme.onPrimary
                     )
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text(if (scriptMode == "bulk") "Queueing Series..." else "Starting Cloud Pipeline...")
+                    Text(if (scriptMode == "bulk") "${copy.queueSeriesBtnPrefix} ${bulkTopicsCount.coerceAtLeast(2)}" else copy.startingPipelineBtn)
                 } else {
                     Icon(
                         imageVector = if (scriptMode == "bulk") Icons.Rounded.Layers else Icons.Rounded.RocketLaunch,
@@ -777,9 +978,9 @@ fun CreateVideoScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = if (scriptMode == "bulk")
-                            "Queue ${bulkTopicsCount.coerceAtLeast(2)} Series Episodes"
+                            "${copy.queueSeriesBtnPrefix} ${bulkTopicsCount.coerceAtLeast(2)}"
                         else
-                            "Generate Video",
+                            copy.generateVideoBtn,
                         style = MaterialTheme.typography.titleMedium
                     )
                 }

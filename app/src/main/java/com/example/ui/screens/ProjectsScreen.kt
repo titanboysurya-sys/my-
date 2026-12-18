@@ -59,6 +59,7 @@ import com.example.R
 import com.example.core.database.CachedProjectEntity
 import com.example.ui.components.StatusPill
 import com.example.ui.components.StudioSectionHeader
+import com.example.ui.i18n.rememberStudioCopy
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.StudioAmber
@@ -66,6 +67,7 @@ import com.example.ui.theme.StudioAmber
 @Composable
 fun ProjectsScreen(
     projects: List<CachedProjectEntity>,
+    uiLanguage: String = "en",
     downloadingProjectId: String? = null,
     downloadProgressPercent: Int? = null,
     onRefresh: () -> Unit,
@@ -73,6 +75,7 @@ fun ProjectsScreen(
     onOpenProject: (String) -> Unit,
     onDownloadProject: (projectId: String, title: String, fallbackUrl: String?) -> Unit = { _, _, _ -> }
 ) {
+    val copy = rememberStudioCopy(uiLanguage)
 
     LazyColumn(
         modifier = Modifier
@@ -83,8 +86,8 @@ fun ProjectsScreen(
     ) {
         item {
             StudioSectionHeader(
-                title = "Projects Library",
-                subtitle = "Watch, download MP4, edit & review videos before pushing to YouTube",
+                title = copy.projectsTitle,
+                subtitle = copy.projectsSubtitle,
                 trailing = {
                     IconButton(onClick = onRefresh) {
                         Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.cd_refresh))
@@ -116,9 +119,9 @@ fun ProjectsScreen(
                                 .height(180.dp)
                                 .clip(MaterialTheme.shapes.medium)
                         )
-                        Text("No video projects yet", style = MaterialTheme.typography.titleLarge)
+                        Text(copy.noProjectsTitle, style = MaterialTheme.typography.titleLarge)
                         Text(
-                            text = "Generate your first automated video and watch, download MP4, edit voice/subtitles, and review before YouTube upload.",
+                            text = copy.projectsSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -126,7 +129,7 @@ fun ProjectsScreen(
                             onClick = onCreateNew,
                             colors = ButtonDefaults.buttonColors(containerColor = SignalCrimson)
                         ) {
-                            Text("Create First Video")
+                            Text(copy.createFirstVideoBtn)
                         }
                     }
                 }

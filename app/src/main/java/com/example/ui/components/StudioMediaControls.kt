@@ -553,7 +553,7 @@ fun VoiceSelectorSection(
                 }
             }
             Text(
-                text = "Pro Tip: Add emojis (😂😱🔥) or [laughs], [sigh], [whispering], [pause] in your script for human vocal reactions — subtitles stay 100% clean automatically.",
+                text = "Pure Voice Mode: Only your main spoken script is voiced — stage directions, speaker notes, and bracket tags are removed automatically so no extra English words are spoken.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

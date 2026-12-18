@@ -302,6 +302,7 @@ data class CreateProjectRequest(
     val hookStyle: String = "viral_retention",
     val hookBannerEnabled: Boolean = true,
     val characterBible: String? = null,
+    val seriesContext: String? = null,
     val watermarkEnabled: Boolean = true,
     val watermarkText: String? = "Yashora Reel Generator",
     val watermarkPosition: String = "top_right",

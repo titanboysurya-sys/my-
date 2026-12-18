@@ -220,6 +220,123 @@ export function resolveOutputDimensions(
   }
 }
 
+export interface SmoothMotionZoompanResult {
+  motionProfile: string;
+  zoomExpr: string;
+  panXExpr: string;
+  panYExpr: string;
+  zpWidth: number;
+  zpHeight: number;
+  filters: string[];
+}
+
+/**
+ * Generates smooth, eased Ken Burns & parallax-like camera motion for still images and
+ * AI-generated story frames so consecutive scenes glide organically instead of stiff static holds.
+ */
+export function buildSmoothMotionZoompanFilter(params: {
+  clipIndex: number;
+  transitionEffect: SceneTransitionEffect;
+  pace: EditingPacePreset;
+  frames: number;
+  transFrames: number;
+  width: number;
+  height: number;
+  fps: number;
+}): SmoothMotionZoompanResult {
+  const safeFrames = Math.max(2, Math.round(params.frames));
+  const safeTrans = Math.max(2, Math.round(params.transFrames));
+  const denom = Math.max(1, safeFrames - 1);
+  // Smooth sinusoidal ease-in-out curve [0..1] across the scene duration
+  const easeCurve = `(0.5-0.5*cos(PI*min(1,on/${denom})))`;
+  // Overscan ~1.26x kept under 512 MB RAM ceiling while giving generous pan room
+  const zpWidth = Math.ceil((params.width * 1.26) / 2) * 2;
+  const zpHeight = Math.ceil((params.height * 1.26) / 2) * 2;
+  const driftSign = params.clipIndex % 2 === 0 ? '+' : '-';
+
+  let motionProfile = 'dolly_in';
+  let zoomExpr = `1.02+0.12*${easeCurve}`;
+  let panXExpr = `iw/2-(iw/zoom/2)${driftSign}(iw-iw/zoom)*0.16*${easeCurve}`;
+  let panYExpr = `ih/2-(ih/zoom/2)`;
+
+  switch (params.transitionEffect) {
+    case 'punch':
+      motionProfile = 'punch_dolly';
+      zoomExpr = `1.05+0.18*pow(1-min(1,on/${safeTrans}),3)+0.09*${easeCurve}`;
+      panXExpr = `iw/2-(iw/zoom/2)${driftSign}(iw-iw/zoom)*0.12*${easeCurve}`;
+      panYExpr = `ih/2-(ih/zoom/2)`;
+      break;
+    case 'slide_left':
+      motionProfile = 'pan_left_drift';
+      zoomExpr = `1.15+0.06*${easeCurve}`;
+      panXExpr = `iw/2-(iw/zoom/2)+(iw-iw/zoom)*(0.45*pow(1-min(1,on/${safeTrans}),3)-0.22*${easeCurve})`;
+      panYExpr = `ih/2-(ih/zoom/2)`;
+      break;
+    case 'slide_right':
+      motionProfile = 'pan_right_drift';
+      zoomExpr = `1.15+0.06*${easeCurve}`;
+      panXExpr = `iw/2-(iw/zoom/2)+(iw-iw/zoom)*(-0.45*pow(1-min(1,on/${safeTrans}),3)+0.22*${easeCurve})`;
+      panYExpr = `ih/2-(ih/zoom/2)`;
+      break;
+    case 'slide_up':
+      motionProfile = 'pedestal_rise';
+      zoomExpr = `1.14+0.06*${easeCurve}`;
+      panXExpr = `iw/2-(iw/zoom/2)`;
+      panYExpr = `ih/2-(ih/zoom/2)+(ih-ih/zoom)*(0.42*pow(1-min(1,on/${safeTrans}),3)-0.22*${easeCurve})`;
+      break;
+    case 'zoom':
+      motionProfile = 'eased_dolly_drift';
+      zoomExpr = `1.02+0.15*${easeCurve}`;
+      panXExpr = `iw/2-(iw/zoom/2)${driftSign}(iw-iw/zoom)*0.18*${easeCurve}`;
+      panYExpr = `ih/2-(ih/zoom/2)-(ih-ih/zoom)*0.08*${easeCurve}`;
+      break;
+    case 'flash':
+      motionProfile = 'pull_back_reveal';
+      zoomExpr = `1.16-0.12*${easeCurve}`;
+      panXExpr = `iw/2-(iw/zoom/2)${driftSign}(iw-iw/zoom)*0.14*${easeCurve}`;
+      panYExpr = `ih/2-(ih/zoom/2)`;
+      break;
+    case 'fade':
+    default: {
+      const variant = params.clipIndex % 4;
+      if (variant === 0) {
+        motionProfile = 'cinematic_zoom_in';
+        zoomExpr = `1.02+0.13*${easeCurve}`;
+        panXExpr = `iw/2-(iw/zoom/2)+(iw-iw/zoom)*0.15*${easeCurve}`;
+      } else if (variant === 1) {
+        motionProfile = 'cinematic_zoom_out';
+        zoomExpr = `1.16-0.12*${easeCurve}`;
+        panXExpr = `iw/2-(iw/zoom/2)-(iw-iw/zoom)*0.15*${easeCurve}`;
+      } else if (variant === 2) {
+        motionProfile = 'diagonal_float_up';
+        zoomExpr = `1.12+0.05*${easeCurve}`;
+        panXExpr = `iw/2-(iw/zoom/2)+(iw-iw/zoom)*(0.18-0.36*${easeCurve})`;
+        panYExpr = `ih/2-(ih/zoom/2)+(ih-ih/zoom)*(0.15-0.30*${easeCurve})`;
+      } else {
+        motionProfile = 'diagonal_float_down';
+        zoomExpr = `1.12+0.05*${easeCurve}`;
+        panXExpr = `iw/2-(iw/zoom/2)+(iw-iw/zoom)*(-0.18+0.36*${easeCurve})`;
+        panYExpr = `ih/2-(ih/zoom/2)+(ih-ih/zoom)*(-0.14+0.28*${easeCurve})`;
+      }
+      break;
+    }
+  }
+
+  return {
+    motionProfile,
+    zoomExpr,
+    panXExpr,
+    panYExpr,
+    zpWidth,
+    zpHeight,
+    filters: [
+      `scale=${zpWidth}:${zpHeight}:force_original_aspect_ratio=increase:flags=lanczos`,
+      `crop=${zpWidth}:${zpHeight}`,
+      `zoompan=z='${zoomExpr}':x='${panXExpr}':y='${panYExpr}':d=${safeFrames}:s=${params.width}x${params.height}:fps=${params.fps}`,
+    ],
+  };
+}
+
 /**
  * Calibrates each scene's duration proportionally to its actual spoken text weight
  * so visuals and subtitles stay tightly synchronized with the TTS voiceover from start to finish.
@@ -1539,47 +1656,19 @@ export async function renderVideoWithFfmpeg(
 
     if (clip.mediaType === 'image') {
       const frames = clipFrames;
-      // Keep zoompan source frame close to output size to stay well under 512 MB RAM
-      const zpW = Math.ceil((width * 1.24) / 2) * 2;
-      const zpH = Math.ceil((height * 1.24) / 2) * 2;
-
-      let zoomExpr = `1.0+(0.14*on/${frames})`;
-      let panXExpr = `iw/2-(iw/zoom/2)`;
-      let panYExpr = `ih/2-(ih/zoom/2)`;
-
-      switch (transitionEffect) {
-        case 'punch':
-          zoomExpr = `1.04+0.22*pow(1-min(1,on/${transFrames}),3)+0.08*(on/${frames})`;
-          break;
-        case 'slide_left':
-          zoomExpr = `1.18+0.05*(on/${frames})`;
-          panXExpr = `iw/2-(iw/zoom/2)+(iw-iw/zoom)*0.48*pow(1-min(1,on/${transFrames}),3)`;
-          break;
-        case 'slide_right':
-          zoomExpr = `1.18+0.05*(on/${frames})`;
-          panXExpr = `iw/2-(iw/zoom/2)-(iw-iw/zoom)*0.48*pow(1-min(1,on/${transFrames}),3)`;
-          break;
-        case 'slide_up':
-          zoomExpr = `1.18+0.05*(on/${frames})`;
-          panYExpr = `ih/2-(ih/zoom/2)+(ih-ih/zoom)*0.48*pow(1-min(1,on/${transFrames}),3)`;
-          break;
-        case 'zoom':
-          zoomExpr = `1.00+0.18*pow(min(1,on/${frames}),0.85)`;
-          break;
-        case 'flash':
-          zoomExpr = `1.16-0.12*(on/${frames})`;
-          break;
-        case 'fade':
-        default:
-          zoomExpr =
-            idx % 2 === 0 ? `1.0+(0.12*on/${frames})` : `1.14-(0.12*on/${frames})`;
-          break;
-      }
+      const motionFilter = buildSmoothMotionZoompanFilter({
+        clipIndex: idx,
+        transitionEffect,
+        pace,
+        frames,
+        transFrames,
+        width,
+        height,
+        fps,
+      });
 
       const filters = [
-        `scale=${zpW}:${zpH}:force_original_aspect_ratio=increase`,
-        `crop=${zpW}:${zpH}`,
-        `zoompan=z='${zoomExpr}':x='${panXExpr}':y='${panYExpr}':d=${frames}:s=${width}x${height}:fps=${fps}`,
+        ...motionFilter.filters,
         'setsar=1',
         `fps=${fps}`,
         'setpts=PTS-STARTPTS',

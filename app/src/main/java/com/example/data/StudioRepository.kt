@@ -142,6 +142,8 @@ class StudioRepository(
     suspend fun updateAppPreferences(
         darkTheme: Boolean? = null,
         language: String? = null,
+        uiLanguage: String? = null,
+        quickCreateMode: Boolean? = null,
         defaultQuality: String? = null,
         defaultFormat: String? = null,
         notificationsEnabled: Boolean? = null,
@@ -150,6 +152,8 @@ class StudioRepository(
         prefsStore.updateAppPreferences(
             darkTheme = darkTheme,
             language = language,
+            uiLanguage = uiLanguage,
+            quickCreateMode = quickCreateMode,
             defaultQuality = defaultQuality,
             defaultFormat = defaultFormat,
             notificationsEnabled = notificationsEnabled,

@@ -68,6 +68,7 @@ import com.example.ui.screens.ScriptStudioScreen
 import com.example.ui.screens.VoiceSettingsScreen
 import com.example.ui.screens.YouTubeSettingsScreen
 import com.example.ui.theme.AutoTubeStudioTheme
+import com.example.ui.i18n.rememberStudioCopy
 import com.example.ui.viewmodel.ScriptStudioViewModel
 import com.example.ui.viewmodel.StudioViewModel
 import com.example.ui.viewmodel.VoiceSettingsViewModel
@@ -250,6 +251,17 @@ private fun AutoTubeStudioRoot(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val isTopLevel = TOP_DESTINATIONS.any { it.route == currentRoute }
+    val copy = rememberStudioCopy(settings.uiLanguage)
+    val navLabelForRoute: (String) -> String = { route ->
+        when (route) {
+            StudioRoutes.DASHBOARD -> copy.navDashboard
+            StudioRoutes.CREATE -> copy.navCreate
+            StudioRoutes.AUTOMATION -> copy.navAutopilot
+            StudioRoutes.PROJECTS -> copy.navProjects
+            StudioRoutes.SETTINGS -> copy.navSettings
+            else -> route
+        }
+    }
 
     // Navigate directly to Job Timeline when a new production job starts
     LaunchedEffect(uiState.lastCreatedJobId) {
@@ -269,6 +281,7 @@ private fun AutoTubeStudioRoot(
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                         TOP_DESTINATIONS.forEach { dest ->
                             val selected = currentRoute == dest.route
+                            val tabLabel = navLabelForRoute(dest.route)
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = {
@@ -281,10 +294,10 @@ private fun AutoTubeStudioRoot(
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = dest.label
+                                        contentDescription = tabLabel
                                     )
                                 },
-                                label = { Text(dest.label, maxLines = 1) },
+                                label = { Text(tabLabel, maxLines = 1) },
                                 modifier = Modifier.testTag("nav_${dest.route}")
                             )
                         }
@@ -304,6 +317,7 @@ private fun AutoTubeStudioRoot(
                     ) {
                         TOP_DESTINATIONS.forEach { dest ->
                             val selected = currentRoute == dest.route
+                            val tabLabel = navLabelForRoute(dest.route)
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = {
@@ -316,10 +330,10 @@ private fun AutoTubeStudioRoot(
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = dest.label
+                                        contentDescription = tabLabel
                                     )
                                 },
-                                label = { Text(dest.label) }
+                                label = { Text(tabLabel) }
                             )
                         }
                     }
@@ -342,6 +356,8 @@ private fun AutoTubeStudioRoot(
                             composable(StudioRoutes.DASHBOARD) {
                                 DashboardScreen(
                                     uiState = uiState,
+                                    uiLanguage = settings.uiLanguage,
+                                    onSwitchUiLanguage = { lang -> viewModel.updateAppPreferences(uiLanguage = lang) },
                                     connectedChannel = channels.firstOrNull { it.isDefault } ?: channels.firstOrNull(),
                                     jobs = jobs,
                                     notifications = notifications,
@@ -407,6 +423,8 @@ private fun AutoTubeStudioRoot(
                                         if (isError) viewModel.reportExternalError(msg)
                                         else viewModel.reportExternalInfo(msg)
                                     },
+                                    onSwitchUiLanguage = { lang -> viewModel.updateAppPreferences(uiLanguage = lang) },
+                                    onToggleQuickCreateMode = { quick -> viewModel.updateAppPreferences(quickCreateMode = quick) },
                                     onGenerateVideo = viewModel::createProjectAndGenerate,
                                     onGenerateBulkSeries = viewModel::createBulkProjects
                                 )
@@ -418,6 +436,7 @@ private fun AutoTubeStudioRoot(
                                     settings = settings,
                                     voiceState = voiceState,
                                     channels = channels,
+                                    savedVoiceCastPresets = savedVoiceCastPresets,
                                     onPreviewVoice = { vid, prov, lang, spd ->
                                         voiceSettingsViewModel.previewVoice(
                                             voiceId = vid,
@@ -426,8 +445,20 @@ private fun AutoTubeStudioRoot(
                                             speedOverride = spd
                                         )
                                     },
+                                    onPreviewCastMember = { vid, prov, lang, spd, roleType, mood ->
+                                        voiceSettingsViewModel.previewVoice(
+                                            voiceId = vid,
+                                            providerOverride = prov,
+                                            languageOverride = lang,
+                                            speedOverride = spd,
+                                            moodOverride = mood,
+                                            roleTypeOverride = roleType
+                                        )
+                                    },
                                     onStopVoicePreview = voiceSettingsViewModel::stopPreview,
                                     onOpenVoiceStudio = { navController.navigate(StudioRoutes.VOICE_SETTINGS) },
+                                    onSaveVoiceCastPreset = viewModel::saveVoiceCastPreset,
+                                    onDeleteVoiceCastPreset = viewModel::deleteVoiceCastPreset,
                                     onSaveSchedule = viewModel::saveAutomationSettings,
                                     onToggleAutomation = viewModel::toggleAutomation,
                                     onGenerateNow = viewModel::createProjectAndGenerate
@@ -437,6 +468,7 @@ private fun AutoTubeStudioRoot(
                             composable(StudioRoutes.PROJECTS) {
                                 ProjectsScreen(
                                     projects = projects,
+                                    uiLanguage = settings.uiLanguage,
                                     downloadingProjectId = uiState.downloadingProjectId,
                                     downloadProgressPercent = uiState.downloadProgressPercent,
                                     onRefresh = viewModel::refreshProjects,
@@ -464,6 +496,7 @@ private fun AutoTubeStudioRoot(
                                     onSaveEndpoints = viewModel::saveCloudEndpoints,
                                     onCheckHealth = viewModel::checkServerHealth,
                                     onUpdateTheme = { dark -> viewModel.updateAppPreferences(darkTheme = dark) },
+                                    onUpdateUiLanguage = { uiLang -> viewModel.updateAppPreferences(uiLanguage = uiLang) },
                                     onUpdateDefaults = { lang, fmt, q ->
                                         viewModel.updateAppPreferences(
                                             language = lang,

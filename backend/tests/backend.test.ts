@@ -80,6 +80,7 @@ import {
   buildSceneImagePrompt,
   normalizeVisualArtStyle,
   normalizeVisualMatchMode,
+  resolveAutoCharacterBible,
 } from '../src/services/geminiVisualService.js';
 import {
   assignSpeakerColorsToScenes,
@@ -100,6 +101,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
   buildColorGradeFilter,
+  buildSmoothMotionZoompanFilter,
   buildSynchronizedAss,
   buildSynchronizedSrt,
   buildUnifiedAlignedTimeline,
@@ -154,6 +156,7 @@ import {
   resolveAllowedAudioFormat,
 } from '../src/services/customBgmService.js';
 import {
+  buildAutopilotSeriesEpisodePlan,
   buildScheduleSlotIdempotencyKey,
   computeNextScheduledSlotIso,
   resolveAutomationHookStyle,
@@ -2164,15 +2167,12 @@ test('Expressive TTS cues, clean emoji-free subtitles, Voice Mood style prompts,
   const rawScript =
     'Narrator: [Visual: Dark temple at dawn] (camera zoom in) Arre bhai 😂 (laugh) suno ye raaz! (pause) [whisper] Raat ko mandir ke peeche 😱 [SFX: thunder] ek chamatkar hua 🔥';
 
-  // 1. Expressive TTS text keeps emojis & normalizes whitelisted vocal cues while stripping visual/SFX cues
+  // 1. TTS text strictly strips visual/SFX/speaker directives AND ALL bracketed/parenthetical English vocal tags
+  //    so TTS models NEVER speak extra English words like "whispering", "laughs", or "short pause" aloud.
   const expressive = prepareExpressiveTtsText(rawScript);
-  assert.ok(expressive.includes('😂'), `Expected emoji preserved for Gemini TTS: ${expressive}`);
-  assert.ok(expressive.includes('😱'), `Expected fear emoji preserved for Gemini TTS: ${expressive}`);
-  assert.ok(expressive.includes('🔥'), `Expected fire emoji preserved for Gemini TTS: ${expressive}`);
-  assert.ok(expressive.includes('[laughs]'), `Expected (laugh) normalized to [laughs]: ${expressive}`);
-  assert.ok(expressive.includes('[short pause]'), `Expected (pause) normalized to [short pause]: ${expressive}`);
-  assert.ok(expressive.includes('[whispering]'), `Expected [whisper] normalized to [whispering]: ${expressive}`);
+  assert.ok(!/\[laughs\]|\[whispering\]|\[short pause\]|\(laugh\)|\[whisper\]|\(pause\)/i.test(expressive), `Bracketed/parenthetical English vocal cues must be stripped: ${expressive}`);
   assert.ok(!/Visual:|camera zoom|SFX:|Narrator:/i.test(expressive), `Visual/SFX/speaker tags must be stripped: ${expressive}`);
+  assert.ok(expressive.includes('Arre bhai') && expressive.includes('chamatkar hua'), `Spoken words must remain intact: ${expressive}`);
 
   // 2. Subtitle display text strips BOTH emojis and vocal tags cleanly (zero tofu boxes on screen)
   const cleanSub = sanitizeSubtitleDisplayText(rawScript);
@@ -2215,12 +2215,20 @@ test('Expressive TTS cues, clean emoji-free subtitles, Voice Mood style prompts,
   assert.equal(normalizeVoiceFx('spiritual_echo'), 'spiritual_echo');
   assert.equal(normalizeVoiceFx('invalid_fx'), 'studio_clean');
 
-  const autoPrompt = buildGeminiTtsStylePrompt('auto', 'Hello world 🔥');
-  assert.equal(autoPrompt, 'Hello world 🔥', 'auto mood should pass text directly without prefix');
-  const spiritualPrompt = buildGeminiTtsStylePrompt('spiritual', 'Om shanti');
-  assert.ok(spiritualPrompt.startsWith('Say ') && spiritualPrompt.endsWith(': Om shanti'));
-  const suspensePrompt = buildGeminiTtsStylePrompt('suspense', 'Koi peeche khada hai');
-  assert.ok(suspensePrompt.startsWith('Say ') && suspensePrompt.includes('suspenseful'));
+  // Pure spoken text across ALL mood presets — ZERO prepended English direction sentences
+  for (const mood of ['auto', 'energetic', 'emotional', 'suspense', 'spiritual', 'cinematic', 'casual'] as const) {
+    assert.equal(
+      buildGeminiTtsStylePrompt(mood, 'Koi peeche khada hai'),
+      'Koi peeche khada hai',
+      `Mood "${mood}" must NEVER prepend English instructions before Hinglish spoken text`
+    );
+    assert.equal(
+      buildGeminiTtsStylePrompt(mood, 'The rescue lasted 58 hours.'),
+      'The rescue lasted 58 hours.',
+      `Mood "${mood}" must NEVER prepend English instructions before English spoken text`
+    );
+  }
+  assert.equal(buildGeminiTtsStylePrompt('spiritual', 'Om shanti'), 'Om shanti');
 
   // 5. Allowlisted FFmpeg Voice FX chains & real FFmpeg processing on a PCM WAV buffer
   assert.equal(buildVoiceFxAudioFilter('raw'), '');
@@ -2349,8 +2357,9 @@ test('AI Script Studio preserves persistent project memory, conversation history
   assert.equal(turn1.providerUsed, 'groq');
   assert.equal(turn1.updatedSession.title, 'Aarav & The Hidden Forest Temple');
   assert.equal(turn1.updatedSession.messages.length, 2);
-  assert.ok(turn1.updatedSession.currentScript.includes('[whispering]'), 'Expressive vocal tags must be preserved in script');
-  assert.ok(turn1.updatedSession.currentScript.includes('😱'), 'Expressive emojis must be preserved in script');
+  assert.ok(!turn1.updatedSession.currentScript.includes('[whispering]'), 'Bracketed English vocal tags must be stripped from scripts');
+  assert.ok(!turn1.updatedSession.currentScript.includes('[short pause]'), 'Bracketed pause tags must be stripped from scripts');
+  assert.ok(turn1.updatedSession.currentScript.includes('😱'), 'Expressive emojis may remain in script draft while stripped before TTS/subtitles');
   assert.ok(turn1.updatedSession.memorySummary.includes('Aarav'), 'Memory summary must capture established characters');
 
   // Turn 2: Continue the same project — prompt MUST carry Turn 1 memory, currentScript, and prior messages
@@ -2383,7 +2392,8 @@ test('AI Script Studio preserves persistent project memory, conversation history
     4,
     'Previous turns must never be wiped when continuing work on the same project'
   );
-  assert.ok(turn2.updatedSession.currentScript.includes('[gasp]'));
+  assert.ok(!turn2.updatedSession.currentScript.includes('[gasp]'), 'Bracketed English [gasp] tag must be stripped from scripts');
+  assert.ok(turn2.updatedSession.currentScript.includes('darwaza khola'));
   assert.ok(turn2.updatedSession.memorySummary.includes('ancient diary'));
 
   // Round-trip normalization (as stored in Supabase profiles.preferences.script_studio_sessions)
@@ -2612,7 +2622,8 @@ test('Multi-Speaker Story Cast (3-6 voices: Narrator, Husband, Wife, Child) + Se
   assert.equal(turns[1].member.voiceId, 'Puck');
   assert.equal(turns[2].member.roleType, 'female');
   assert.equal(turns[2].member.voiceId, 'Aoede');
-  assert.ok(turns[2].expressiveText.includes('[whispering]'), 'Inline (whispering) cue should convert to [whispering]');
+  assert.ok(!turns[2].expressiveText.includes('[whispering]'), 'Inline (whispering) cue must NOT inject English [whispering] tag into spoken dialogue');
+  assert.ok(turns[2].expressiveText.includes('Mujhe darr lag raha hai'));
   assert.equal(turns[3].member.roleType, 'child');
   assert.equal(turns[3].member.voiceId, 'Leda');
 
@@ -2625,9 +2636,9 @@ test('Multi-Speaker Story Cast (3-6 voices: Narrator, Husband, Wife, Child) + Se
   assert.ok(!cleanSubtitles.includes('[Visual:'));
   assert.ok(cleanSubtitles.includes('puppy hai'));
 
-  // 4. Role vocal direction & FFmpeg timbre shaping filters
+  // 4. Role vocal direction returns pure spoken text (ZERO prepended English sentences) + FFmpeg timbre filters
   const childPrompt = buildRoleVocalDirectionPrompt('child', 'energetic', 'Papa dekho!');
-  assert.ok(/child|kid/i.test(childPrompt), 'Child vocal direction should guide youthful delivery');
+  assert.equal(childPrompt, 'Papa dekho!', 'Role vocal direction must NEVER prepend English instructions');
   const childFilter = buildRoleAudioFilter('child');
   assert.ok(childFilter && childFilter.includes('asetrate=24000*1.15') && childFilter.includes('atempo=0.87'));
   const elderFilter = buildRoleAudioFilter('elder');
@@ -3166,7 +3177,111 @@ test('Hindi/English voice-switch & video-making instructions never leak into nar
   const studioRes = await runScriptStudioTurn(mockAiWithLeakedInstructions, studioSession, 'कहानी लिखो');
   assert.ok(!/Instruction:|Voice Change:|ज़ूम करें|महिला की आवाज़|यहाँ बच्चे की आवाज़/i.test(studioRes.updatedSession.currentScript));
   assert.ok(studioRes.updatedSession.currentScript.includes('पापा मैं भी साथ चलूँगा'));
+
+  // 5. Custom script with acting cues, emojis, and non-auto voiceMood yields 100% pure spoken text with ZERO prepended English words
+  const userCustomHinglish = '1987 mein Texas ke ek chhote se gaon mein do saal ki bachchi kuen mein gir gayi! 😱 (sadly) [short pause] 58 ghante baad use surakshit bahar nikala gaya. ❤️';
+  const cleanedCustom = sanitizeSubtitleDisplayText(userCustomHinglish);
+  assert.equal(
+    cleanedCustom,
+    '1987 mein Texas ke ek chhote se gaon mein do saal ki bachchi kuen mein gir gayi! 58 ghante baad use surakshit bahar nikala gaya.',
+    'Custom script sent to TTS must contain ONLY user spoken words — no emojis, no bracket tags, no parenthetical acting cues'
+  );
+  assert.equal(
+    buildGeminiTtsStylePrompt('emotional', cleanedCustom),
+    cleanedCustom,
+    'Emotional mood must NEVER prepend English "Say warmly..." before custom Hinglish script'
+  );
 });
+
+test('Smooth motion eased zoompan profiles vary cleanly and auto character bible locks consecutive AI story frames', async () => {
+  const transitions = ['fade', 'fade', 'fade', 'fade', 'punch', 'slide_left', 'zoom'] as const;
+  const profiles = transitions.map((t, idx) =>
+    buildSmoothMotionZoompanFilter({
+      clipIndex: idx,
+      transitionEffect: t,
+      pace: 'cinematic',
+      frames: 90,
+      transFrames: 7,
+      width: 1080,
+      height: 1920,
+      fps: 30,
+    })
+  );
+  assert.ok(new Set(profiles.map((p) => p.motionProfile)).size >= 6, 'Expected varied smooth motion profiles');
+  for (const p of profiles) {
+    assert.ok(p.zoomExpr.includes('cos(PI*min(1,on/'), `Expected eased sinusoidal curve in ${p.zoomExpr}`);
+    assert.ok(p.filters[0].includes('flags=lanczos'), 'Expected lanczos high-quality upscaling');
+    assert.equal(p.zpWidth % 2, 0);
+    assert.equal(p.zpHeight % 2, 0);
+  }
+
+  // Auto character bible via AI and deterministic fallback
+  const lockedFromAi = await resolveAutoCharacterBible({
+    existingBible: '',
+    topic: 'Aarav and the Magic Lantern',
+    niche: 'Stories',
+    narrationSample: 'Aarav (boy in blue hoodie) and his sister Meera discover a glowing forest lantern.',
+    visualArtStyle: '3d_pixar',
+    speakerNames: ['Narrator', 'Aarav', 'Meera'],
+    aiGenerateJson: async <T>() =>
+      ({
+        characterBible:
+          'Aarav: 9-year-old boy with curly black hair and blue hoodie; Meera: 7-year-old girl in yellow scarf; warm glowing golden storybook forest palette.',
+      }) as T,
+  });
+  assert.ok(lockedFromAi && lockedFromAi.includes('blue hoodie'));
+
+  const prompt = buildSceneImagePrompt({
+    sceneDescription: 'Aarav lifting the lantern beside ancient stone steps',
+    sceneNumber: 2,
+    totalScenes: 6,
+    previousSceneVisual: 'Aarav and Meera standing at misty forest entrance',
+    characterBible: lockedFromAi,
+    visualArtStyle: '3d_pixar',
+    format: '9:16',
+  });
+  assert.ok(prompt.includes('Scene 2 of 6'));
+  assert.ok(prompt.includes('KEEP IDENTICAL'));
+  assert.ok(prompt.includes('Flow seamlessly from prior frame'));
+});
+
+test('Autopilot multi-part series planner tracks episode progression, prior recap, and finale wrap', () => {
+  const part1 = buildAutopilotSeriesEpisodePlan({
+    niche: 'Stories',
+    channelId: 'ch-1',
+    seriesConfig: {
+      enabled: true,
+      seriesTitle: 'Gaon Ka Rahasya',
+      totalParts: 3,
+      currentPart: 1,
+    },
+  });
+  assert.equal(part1.title, 'Gaon Ka Rahasya — Part 1/3');
+  assert.ok(part1.seriesContext?.includes('EPISODE 1 OF 3'));
+  assert.equal(part1.nextSeriesConfig?.currentPart, 2);
+
+  const part2 = buildAutopilotSeriesEpisodePlan({
+    niche: 'Stories',
+    channelId: 'ch-1',
+    seriesConfig: {
+      ...part1.nextSeriesConfig!,
+      previousSummary: 'Part 1: Aarav heard footsteps near the old banyan temple.',
+    },
+  });
+  assert.equal(part2.title, 'Gaon Ka Rahasya — Part 2/3');
+  assert.ok(part2.seriesContext?.includes('Aarav heard footsteps'));
+  assert.equal(part2.nextSeriesConfig?.currentPart, 3);
+
+  const part3 = buildAutopilotSeriesEpisodePlan({
+    niche: 'Stories',
+    channelId: 'ch-1',
+    seriesConfig: part2.nextSeriesConfig,
+  });
+  assert.equal(part3.title, 'Gaon Ka Rahasya — Part 3/3');
+  assert.ok(part3.seriesContext?.includes('FINAL Part 3 of 3'));
+  assert.equal(part3.nextSeriesConfig?.currentPart, 1, 'After final part, series wraps cleanly back to Part 1');
+});
+
 
 
 

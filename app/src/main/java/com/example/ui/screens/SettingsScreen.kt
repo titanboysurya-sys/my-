@@ -57,6 +57,8 @@ import com.example.core.datastore.StudioAppSettings
 import com.example.core.security.AuthSession
 import com.example.ui.components.StudioSectionHeader
 import com.example.ui.components.VideoWatermarkQuickToggleRow
+import com.example.ui.i18n.normalizeUiLanguageCode
+import com.example.ui.i18n.rememberStudioCopy
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.StudioErrorRed
@@ -75,6 +77,7 @@ fun SettingsScreen(
     onSaveEndpoints: (backendUrl: String, supabaseUrl: String, anonKey: String) -> Unit,
     onCheckHealth: (String) -> Unit,
     onUpdateTheme: (Boolean) -> Unit,
+    onUpdateUiLanguage: (String) -> Unit = {},
     onUpdateDefaults: (language: String, format: String, quality: String) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onToggleWatermark: (Boolean) -> Unit = {},
@@ -82,6 +85,8 @@ fun SettingsScreen(
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit
 ) {
+    val copy = rememberStudioCopy(settings.uiLanguage)
+    val activeUiLang = normalizeUiLanguageCode(settings.uiLanguage)
     var backendUrl by remember(settings.backendApiUrl) { mutableStateOf(settings.backendApiUrl) }
     var supabaseUrl by remember(settings.supabaseUrl) { mutableStateOf(settings.supabaseUrl) }
     var supabaseAnonKey by remember(settings.supabaseAnonKey) { mutableStateOf(settings.supabaseAnonKey) }
@@ -113,9 +118,43 @@ fun SettingsScreen(
     ) {
         item {
             StudioSectionHeader(
-                title = "Studio Settings",
+                title = copy.settingsTitle,
                 subtitle = session?.email ?: "Signed in account"
             )
+        }
+
+        // 1-Tap UI Language Switcher (English / Hindi / Hinglish)
+        item {
+            Card(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, PipelineCyan.copy(alpha = 0.5f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(copy.uiLanguageCardTitle, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = copy.uiLanguageCardDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("en" to "English", "hi" to "हिंदी (Hindi)", "hinglish" to "Hinglish").forEach { (code, label) ->
+                            FilterChip(
+                                selected = activeUiLang == code,
+                                onClick = { onUpdateUiLanguage(code) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("settings_ui_lang_$code")
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Primary Integration Links (BYOK API Keys & YouTube OAuth)
@@ -224,7 +263,7 @@ fun SettingsScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Studio Preferences", style = MaterialTheme.typography.titleMedium)
+                    Text(copy.studioPrefsTitle, style = MaterialTheme.typography.titleMedium)
 
                     VideoWatermarkQuickToggleRow(
                         enabled = settings.watermarkEnabled,
@@ -240,7 +279,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("Obsidian Dark Theme", style = MaterialTheme.typography.titleSmall)
+                            Text(copy.darkThemeTitle, style = MaterialTheme.typography.titleSmall)
                             Text(
                                 text = "Broadcast darkroom mode",
                                 style = MaterialTheme.typography.bodySmall,
@@ -260,7 +299,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Pipeline & Upload Notifications", style = MaterialTheme.typography.titleSmall)
+                            Text(copy.notificationsTitle, style = MaterialTheme.typography.titleSmall)
                             Text(
                                 text = "Alert on script ready, render done, upload published, or job failure",
                                 style = MaterialTheme.typography.bodySmall,
@@ -414,7 +453,7 @@ fun SettingsScreen(
                     ) {
                         Icon(Icons.Rounded.CleaningServices, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Clear Cache")
+                        Text(copy.clearCacheBtn)
                     }
                     OutlinedButton(
                         onClick = onSignOut,
@@ -425,7 +464,7 @@ fun SettingsScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, tint = StudioErrorRed)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Sign Out", color = StudioErrorRed)
+                        Text(copy.signOutBtn, color = StudioErrorRed)
                     }
                 }
 

@@ -140,6 +140,51 @@ fun deserializeSavedVoiceCastPresets(json: String?): List<SavedVoiceCastPresetDt
 fun serializeSavedVoiceCastPresets(presets: List<SavedVoiceCastPresetDto>): String =
     runCatching { savedCastPresetsAdapter.toJson(presets.take(12)) }.getOrDefault("[]")
 
+fun voiceCastToWireMap(cast: VoiceCastConfigDto): Map<String, Any> = mapOf(
+    "enabled" to cast.enabled,
+    "pauseBetweenSpeakersMs" to cast.pauseBetweenSpeakersMs,
+    "colorCodeSubtitles" to cast.colorCodeSubtitles,
+    "members" to cast.members.map { m ->
+        buildMap<String, Any> {
+            put("speaker", m.speaker)
+            put("voiceId", m.voiceId)
+            put("roleType", m.roleType)
+            put("mood", m.mood)
+            put("speed", m.speed)
+            m.subtitleColor?.let { put("subtitleColor", it) }
+            m.aliases?.takeIf { it.isNotEmpty() }?.let { put("aliases", it) }
+        }
+    }
+)
+
+fun parseVoiceCastFromWireMap(raw: Any?): VoiceCastConfigDto? {
+    val map = raw as? Map<*, *> ?: return null
+    val enabled = map["enabled"] as? Boolean ?: false
+    val pauseMs = (map["pauseBetweenSpeakersMs"] as? Number)?.toInt() ?: 320
+    val colorCode = map["colorCodeSubtitles"] as? Boolean ?: false
+    val rawMembers = (map["members"] as? List<*>) ?: return null
+    val members = rawMembers.mapNotNull { item ->
+        val mm = item as? Map<*, *> ?: return@mapNotNull null
+        val speaker = mm["speaker"]?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        VoiceCastMemberDto(
+            speaker = speaker,
+            aliases = (mm["aliases"] as? List<*>)?.mapNotNull { it?.toString() }?.takeIf { it.isNotEmpty() },
+            voiceId = mm["voiceId"]?.toString()?.ifBlank { "Charon" } ?: "Charon",
+            roleType = mm["roleType"]?.toString()?.ifBlank { "narrator" } ?: "narrator",
+            mood = mm["mood"]?.toString()?.ifBlank { "auto" } ?: "auto",
+            speed = (mm["speed"] as? Number)?.toDouble() ?: 1.0,
+            subtitleColor = mm["subtitleColor"]?.toString()
+        )
+    }
+    if (members.isEmpty()) return null
+    return VoiceCastConfigDto(
+        enabled = enabled,
+        pauseBetweenSpeakersMs = pauseMs,
+        colorCodeSubtitles = colorCode,
+        members = members
+    )
+}
+
 /**
  * Counts purely spoken words across both single-voice and multi-speaker scripts,
  * ignoring <<<VIDEO_VISUAL_INSTRUCTIONS>>> blocks, stage [cues], and Speaker: prefixes.

@@ -332,6 +332,8 @@ class StudioViewModel(
     fun updateAppPreferences(
         darkTheme: Boolean? = null,
         language: String? = null,
+        uiLanguage: String? = null,
+        quickCreateMode: Boolean? = null,
         defaultQuality: String? = null,
         defaultFormat: String? = null,
         notificationsEnabled: Boolean? = null,
@@ -341,6 +343,8 @@ class StudioViewModel(
             repository.updateAppPreferences(
                 darkTheme = darkTheme,
                 language = language,
+                uiLanguage = uiLanguage,
+                quickCreateMode = quickCreateMode,
                 defaultQuality = defaultQuality,
                 defaultFormat = defaultFormat,
                 notificationsEnabled = notificationsEnabled,

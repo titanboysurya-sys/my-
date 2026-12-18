@@ -63,6 +63,8 @@ import com.example.ui.components.StudioSectionHeader
 import com.example.ui.components.TelemetryStatCard
 import com.example.ui.components.YouTubeAnalyticsCard
 import com.example.ui.components.formatIsoToLocalDisplay
+import com.example.ui.i18n.UiLanguageTogglePill
+import com.example.ui.i18n.rememberStudioCopy
 import com.example.ui.theme.PipelineCyan
 import com.example.ui.theme.SignalCrimson
 import com.example.ui.theme.StudioAmber
@@ -73,6 +75,8 @@ import com.example.ui.viewmodel.StudioUiState
 @Composable
 fun DashboardScreen(
     uiState: StudioUiState,
+    uiLanguage: String = "en",
+    onSwitchUiLanguage: (String) -> Unit = {},
     connectedChannel: CachedYouTubeChannelEntity?,
     jobs: List<CachedJobEntity>,
     notifications: List<CachedNotificationEntity>,
@@ -85,6 +89,7 @@ fun DashboardScreen(
     onOpenScriptStudioClick: () -> Unit = {},
     onRefreshAnalytics: () -> Unit = {}
 ) {
+    val copy = rememberStudioCopy(uiLanguage)
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -130,17 +135,26 @@ fun DashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         StatusPill(
-                            status = if (uiState.automationEnabled) "AUTOPILOT ACTIVE" else "AUTOPILOT PAUSED"
+                            status = if (uiState.automationEnabled) copy.autopilotActivePill else copy.autopilotPausedPill
                         )
-                        IconButton(
-                            onClick = onRefresh,
-                            modifier = Modifier.testTag("dashboard_refresh_button")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = stringResource(R.string.cd_refresh),
-                                tint = Color.White
+                            UiLanguageTogglePill(
+                                currentUiLanguage = uiLanguage,
+                                onSelectLanguage = onSwitchUiLanguage
                             )
+                            IconButton(
+                                onClick = onRefresh,
+                                modifier = Modifier.testTag("dashboard_refresh_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = stringResource(R.string.cd_refresh),
+                                    tint = Color.White
+                                )
+                            }
                         }
                     }
 
@@ -151,14 +165,14 @@ fun DashboardScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Creator Control Desk",
+                                text = copy.heroTitle,
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = Color.White
                             )
                             Text(
                                 text = formatIsoToLocalDisplay(uiState.nextScheduledRun, uiState.schedule?.timezone)?.let {
-                                    "Next cloud run: $it"
-                                } ?: "Cloud workers idle — configure schedule or start a video now",
+                                    "${copy.heroNextRunPrefix} $it"
+                                } ?: copy.heroIdleSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFFCBD5E1),
                                 maxLines = 1,
@@ -177,7 +191,7 @@ fun DashboardScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Generate")
+                            Text(copy.heroGenerateBtn)
                         }
                     }
                 }
@@ -263,12 +277,12 @@ fun DashboardScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "AI Script Studio (Groq & Gemini)",
+                            text = copy.scriptStudioCardTitle,
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Chat to write & continue scripts with saved project memory, then use in 1 tap",
+                            text = copy.scriptStudioCardDesc,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -365,7 +379,7 @@ fun DashboardScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (uiState.automationEnabled) "Pause Autopilot" else "Start Automation")
+                            Text(if (uiState.automationEnabled) copy.pauseAutopilotBtn else copy.startAutomationBtn)
                         }
 
                         OutlinedButton(
@@ -395,14 +409,14 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     TelemetryStatCard(
-                        title = "Today's Jobs",
+                        title = copy.statTodayJobs,
                         value = uiState.dashboardStats.todayJobs.toString(),
                         icon = Icons.Rounded.Today,
                         accent = PipelineCyan,
                         modifier = Modifier.weight(1f)
                     )
                     TelemetryStatCard(
-                        title = "Completed Videos",
+                        title = copy.statCompleted,
                         value = uiState.dashboardStats.completedVideos.toString(),
                         icon = Icons.Rounded.CheckCircle,
                         accent = StudioEmerald,
@@ -414,14 +428,14 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     TelemetryStatCard(
-                        title = "Scheduled Videos",
+                        title = copy.statScheduled,
                         value = uiState.dashboardStats.scheduledVideos.toString(),
                         icon = Icons.Rounded.Schedule,
                         accent = StudioAmber,
                         modifier = Modifier.weight(1f)
                     )
                     TelemetryStatCard(
-                        title = "Failed Jobs",
+                        title = copy.statFailed,
                         value = uiState.dashboardStats.failedJobs.toString(),
                         icon = Icons.Rounded.ErrorOutline,
                         accent = StudioErrorRed,
@@ -446,8 +460,8 @@ fun DashboardScreen(
         // Active & Recent Pipeline Jobs
         item {
             StudioSectionHeader(
-                title = "Cloud Production Pipeline",
-                subtitle = "Tap any job to inspect all 10 production stages"
+                title = copy.pipelineTitle,
+                subtitle = copy.pipelineSubtitle
             )
         }
 
@@ -465,7 +479,7 @@ fun DashboardScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "No cloud production jobs yet",
+                            text = copy.noJobsTitle,
                             style = MaterialTheme.typography.titleMedium
                         )
                         Spacer(modifier = Modifier.height(6.dp))
@@ -487,7 +501,7 @@ fun DashboardScreen(
         if (notifications.isNotEmpty()) {
             item {
                 StudioSectionHeader(
-                    title = "Recent Activity",
+                    title = copy.recentActivityTitle,
                     subtitle = "Cloud worker & YouTube upload events"
                 )
             }

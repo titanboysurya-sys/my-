@@ -90,7 +90,7 @@ import com.example.ui.viewmodel.ScriptStudioUiState
 private val QUICK_FOLLOW_UP_PROMPTS = listOf(
     "Continue Next Part" to "Write the next part / continuation from exactly where this script ended, keeping the exact same characters, speaker labels, and suspense.",
     "More Viral Hook" to "Rewrite the opening hook to be 10x more scroll-stopping while keeping the rest of the story intact.",
-    "Add Emotion & Cues" to "Enhance the current script with natural emojis (😂😱🔥) and vocal cues like [whispering], [sigh], [laughs], [short pause] where they fit naturally.",
+    "More Suspense" to "Enhance the current script with punchier pacing, emotional word choice, and natural suspense — keep ONLY pure spoken words with no bracket tags or stage directions.",
     "Shorter (45s)" to "Tighten this script into a punchy 45-second YouTube Short / Reel without losing the twist.",
     "More Emotional" to "Make the storytelling deeper, warmer, and more emotional.",
     "Hindi / Hinglish" to "Convert the current script into natural, gripping Hindi / Hinglish storytelling."
@@ -99,7 +99,7 @@ private val QUICK_FOLLOW_UP_PROMPTS = listOf(
 private val STARTER_SCRIPT_IDEAS = listOf(
     "True-Story History (100% Verified)" to "Ek 60 second ki 100% sachchi itihaas/rescue ghatna par Hindi script likho — bilkul chronological flow mein: Hook, exact saal/jagah/naam, kya hua, parinaam aur ek dil chhoo lene wala moral question.",
     "Family Story (4 Voices)" to "Ek 60 second ki emotional Hindi family kahani likho Part 1 ke roop mein jisme Narrator, Husband, Wife aur Child ki alag-alag baatcheet ho — main aage Part 2 aur Part 3 bhi banaunga",
-    "Horror Reel (Hindi)" to "Ek 60 second ki gripping Hindi horror reel script likho ek purane mandir ke raaz par, jisme suspense aur [whispering] cues hon 😱",
+    "Horror Reel (Hindi)" to "Ek 60 second ki gripping Hindi horror reel script likho ek purane mandir ke raaz par, pure spoken Hindi words mein bina kisi bracket cue ya stage instruction ke 😱",
     "Viral Facts Short" to "Write a 60 second viral Hindi facts reel about 3 mind-blowing secrets of the deep ocean 🔥",
     "Motivational Story" to "Ek emotional 60 second Hindi motivational kahani likho jo ek middle-class student ke comeback par ho",
     "Part-1 Story Series" to "Ek 3-part thriller series ka Part 1 likho Hindi mein — main aage tumse Part 2 aur Part 3 bhi likhwaunga"

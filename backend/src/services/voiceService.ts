@@ -19,7 +19,6 @@ import {
   resolveActiveGeminiTtsModels,
 } from './modelResolver.js';
 import {
-  buildRoleVocalDirectionPrompt,
   normalizeSpeakerRole,
   normalizeVoiceCastConfig,
   parseMultiSpeakerDialogueTurns,
@@ -113,30 +112,12 @@ export function normalizeVoiceFx(raw?: string | null): VoiceFxPreset {
 }
 
 /**
- * Builds the official concise Gemini TTS vocal direction wrapper when an explicit
- * mood preset is chosen. In 'auto' mode, sends pure expressive text (preserving emojis
- * and inline [laughs]/[sigh]/[whispering] cues) so the model follows the script naturally.
+ * Returns the pure spoken narration text untouched with ZERO prepended English direction
+ * sentences. Gemini TTS frequently reads prepended English prompt wrappers aloud verbatim
+ * (especially on Hinglish and English scripts), so spoken text MUST stay 100% pure.
  */
-export function buildGeminiTtsStylePrompt(mood: VoiceMoodPreset, spokenText: string): string {
-  const text = spokenText.trim();
-  if (!text) return '';
-  switch (mood) {
-    case 'energetic':
-      return `Say with high energy, excitement, and punchy viral storytelling pacing: ${text}`;
-    case 'emotional':
-      return `Say warmly, deeply emotionally, and empathetically like a heartfelt storyteller: ${text}`;
-    case 'suspense':
-      return `Say in a low, gripping, suspenseful, dramatic whisper-to-intense thriller tone: ${text}`;
-    case 'spiritual':
-      return `Say in a serene, deeply calm, reverent, soulful spiritual voice with gentle pauses: ${text}`;
-    case 'cinematic':
-      return `Say in a deep, resonant, authoritative cinematic documentary voice: ${text}`;
-    case 'casual':
-      return `Say in a natural, relaxed, friendly conversational podcast tone: ${text}`;
-    case 'auto':
-    default:
-      return text;
-  }
+export function buildGeminiTtsStylePrompt(_mood: VoiceMoodPreset, spokenText: string): string {
+  return spokenText.trim();
 }
 
 /**
@@ -1275,10 +1256,11 @@ async function generateWithGeminiTts(
   const speedClamped = Math.max(0.75, Math.min(1.4, Number(req.speed || 1.0)));
   const voiceMood = normalizeVoiceMood(req.voiceMood);
 
-  // Preserve emojis and safe inline vocal performance tags ([laughs], [sigh], [whispering], [short pause])
-  // while strictly stripping visual/camera instructions so Gemini TTS delivers rich human emotion.
+  // Strictly send ONLY pure spoken words: strip all visual/editing directives, speaker labels,
+  // bracketed English cues ([laughs], [whispering], [short pause], [sad], etc.), and Unicode
+  // emojis so Gemini TTS NEVER speaks extra English words or emoji names aloud.
   const pureSpokenText =
-    prepareExpressiveTtsText(req.text) || sanitizeSpokenNarration(req.text) || req.text.trim();
+    sanitizeSubtitleDisplayText(req.text) || sanitizeSpokenNarration(req.text) || req.text.trim();
 
   // Chunk long scripts (~1,600 chars / ~1.5-2 min per chunk) so 5-15 minute videos never hit Gemini TTS output limits
   const textChunks = splitTextForTtsChunks(pureSpokenText, 1600);
@@ -1298,21 +1280,14 @@ async function generateWithGeminiTts(
     return { buffer: pacedWav, ext: 'wav', mimeType: 'audio/wav' };
   }
 
-  // When a turn already has a Multi-Speaker prebuilt voice + FFmpeg role formant filter,
-  // OR voiceMood is auto, OR the narration uses non-Latin script (e.g. Hindi Devanagari),
-  // send PURE spoken text without any English wrapper sentence so Gemini TTS NEVER speaks instructions aloud.
-  const containsNonLatinScript = /[^\u0000-\u024F\s\p{P}\p{S}\d]/u.test(pureSpokenText);
-  const styledText =
-    req.roleType || voiceMood === 'auto' || containsNonLatinScript
-      ? pureSpokenText
-      : buildGeminiTtsStylePrompt(voiceMood, pureSpokenText);
-
+  // NEVER prepend English style direction text into contents[0].parts[0].text — Gemini TTS
+  // reads it aloud right before the user's script. Send 100% pure spoken text only.
   const requestBody = JSON.stringify({
     contents: [
       {
         parts: [
           {
-            text: styledText,
+            text: pureSpokenText,
           },
         ],
       },

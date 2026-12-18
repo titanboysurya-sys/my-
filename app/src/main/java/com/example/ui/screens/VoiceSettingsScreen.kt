@@ -52,7 +52,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.ui.components.EXPRESSIVE_VOICE_CUES
 import com.example.ui.components.StudioBannerMessage
 import com.example.ui.components.VOICE_FX_OPTIONS
 import com.example.ui.components.VOICE_MOOD_OPTIONS
@@ -296,26 +295,19 @@ fun VoiceSettingsScreen(
                     OutlinedTextField(
                         value = uiState.customSampleText,
                         onValueChange = onSetSampleText,
-                        label = { Text("Custom Preview Sentence (supports emojis & cues)") },
-                        placeholder = { Text("Try: [laughs] यह सुनकर आप चौंक जाएंगे 😱...") },
+                        label = { Text("Custom Preview Sentence (pure spoken words)") },
+                        placeholder = { Text("Try: यह सुनकर आप सच में चौंक जाएंगे...") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("voice_preview_custom_text_input")
                     )
 
-                    Text("Tap to Insert Expressive Cue", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        EXPRESSIVE_VOICE_CUES.forEach { (cueToken, cueLabel) ->
-                            AssistChip(
-                                onClick = { onAppendExpressiveCue(cueToken) },
-                                label = { Text(cueLabel) }
-                            )
-                        }
-                    }
+                    Text(
+                        text = "Only pure spoken words are read aloud — no English tags or instructions are added.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

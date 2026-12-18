@@ -24,6 +24,8 @@ data class StudioAppSettings(
     val googleWebClientId: String = DEFAULT_GOOGLE_WEB_CLIENT_ID,
     val darkTheme: Boolean = true,
     val appLanguage: String = "en",
+    val uiLanguage: String = "en",
+    val quickCreateMode: Boolean = true,
     val defaultQuality: String = "1080p",
     val defaultFormat: String = "9:16",
     val notificationsEnabled: Boolean = true,
@@ -100,6 +102,8 @@ class StudioPreferencesStore(private val context: Context) {
             } ?: StudioAppSettings.DEFAULT_GOOGLE_WEB_CLIENT_ID,
             darkTheme = prefs[KEY_DARK_THEME] ?: true,
             appLanguage = prefs[KEY_LANGUAGE] ?: "en",
+            uiLanguage = prefs[KEY_UI_LANGUAGE] ?: "en",
+            quickCreateMode = prefs[KEY_QUICK_CREATE_MODE] ?: true,
             defaultQuality = prefs[KEY_QUALITY] ?: "1080p",
             defaultFormat = prefs[KEY_FORMAT] ?: "9:16",
             notificationsEnabled = prefs[KEY_NOTIFICATIONS] ?: true,
@@ -138,6 +142,8 @@ class StudioPreferencesStore(private val context: Context) {
     suspend fun updateAppPreferences(
         darkTheme: Boolean? = null,
         language: String? = null,
+        uiLanguage: String? = null,
+        quickCreateMode: Boolean? = null,
         defaultQuality: String? = null,
         defaultFormat: String? = null,
         notificationsEnabled: Boolean? = null,
@@ -146,6 +152,8 @@ class StudioPreferencesStore(private val context: Context) {
         context.studioDataStore.edit { prefs ->
             darkTheme?.let { prefs[KEY_DARK_THEME] = it }
             language?.let { prefs[KEY_LANGUAGE] = it }
+            uiLanguage?.let { prefs[KEY_UI_LANGUAGE] = it }
+            quickCreateMode?.let { prefs[KEY_QUICK_CREATE_MODE] = it }
             defaultQuality?.let { prefs[KEY_QUALITY] = it }
             defaultFormat?.let { prefs[KEY_FORMAT] = it }
             notificationsEnabled?.let { prefs[KEY_NOTIFICATIONS] = it }
@@ -202,6 +210,8 @@ class StudioPreferencesStore(private val context: Context) {
         private val KEY_GOOGLE_WEB_CLIENT_ID = stringPreferencesKey("google_web_client_id")
         private val KEY_DARK_THEME = booleanPreferencesKey("dark_theme")
         private val KEY_LANGUAGE = stringPreferencesKey("app_language")
+        private val KEY_UI_LANGUAGE = stringPreferencesKey("ui_language")
+        private val KEY_QUICK_CREATE_MODE = booleanPreferencesKey("quick_create_mode")
         private val KEY_QUALITY = stringPreferencesKey("default_quality")
         private val KEY_FORMAT = stringPreferencesKey("default_format")
         private val KEY_NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")

@@ -453,7 +453,7 @@ export function buildScriptStudioPrompts(
     '2. When the user asks to tweak/improve/shorten/lengthen/translate the script, modify the existing current working script thoughtfully instead of discarding their story.',
     '3. When the user asks for "Part 2", "continue", "aage likho", or next scene, continue seamlessly from where the previous part ended while remembering all established characters and facts.',
     multiSpeakerRule,
-    '5. Expressive emojis (😂, 😱, 🔥, 😢) and inline vocal performance tags ([laughs], [sigh], [whispering], [gasp], [short pause]) ARE welcome where they fit naturally, while keeping ALL editing/visual/voice-change directions strictly OUT of `script`.',
+    '5. Keep `script` 100% pure spoken words — NEVER insert bracketed English vocal cues ([laughs], [sigh], [whispering], [gasp], [short pause]) or editing/visual/voice-change directions inside `script`, because TTS models can speak those words aloud.',
     `6. Write the script in ${langMeta.name} (${langMeta.scriptInstruction}) unless the user explicitly asks for another language in their message.`,
     '7. Reply in the same language the user used to chat with you (e.g., Hindi/Hinglish if they message in Hindi/Hinglish, English if English).',
     '8. FACTUAL & CHRONOLOGICAL COHERENCE: For real events, history, countries, science, or true stories, EVERY fact (year, place, names, cause, duration, and final outcome/parinaam) MUST be 100% historically accurate — follow verified Wikipedia/source facts when provided, tell a crystal-clear beginning-middle-outcome arc, and NEVER leave a story hanging without its outcome.',

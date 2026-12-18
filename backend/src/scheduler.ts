@@ -2,6 +2,16 @@ import { sanitizeErrorMessage } from './config/env.js';
 import { getSupabaseAdmin } from './db/supabase.js';
 import { isFactualHistoricalNiche } from './services/aiProvider.js';
 import { normalizeSubtitlePreset } from './services/ffmpegRenderer.js';
+import { normalizeVisualArtStyle, normalizeVisualMatchMode } from './services/geminiVisualService.js';
+import { normalizeVoiceCastConfig, type VoiceCastConfig } from './services/multiSpeakerService.js';
+
+export interface AutopilotSeriesConfig {
+  enabled: boolean;
+  seriesTitle?: string;
+  totalParts?: number;
+  currentPart?: number;
+  previousSummary?: string | null;
+}
 
 export interface ChannelScheduleConfig {
   channelId: string;
@@ -18,6 +28,11 @@ export interface ChannelScheduleConfig {
   timezone: string;
   voiceProvider?: string;
   voiceId?: string;
+  voiceCast?: VoiceCastConfig | null;
+  characterBible?: string | null;
+  visualMode?: 'auto_hybrid' | 'ai_images' | 'stock_only';
+  visualArtStyle?: string;
+  seriesConfig?: AutopilotSeriesConfig | null;
   subtitleStyle?: string;
   autoPublish?: boolean;
   uploadPrivacy?: 'private' | 'unlisted' | 'public';
@@ -36,6 +51,71 @@ export interface ChannelScheduleConfig {
   requireScriptApproval?: boolean;
   nextRunAt?: string | null;
   lastRunAt?: string | null;
+}
+
+export function buildAutopilotSeriesEpisodePlan(params: {
+  seriesConfig?: AutopilotSeriesConfig | null;
+  niche: string;
+  channelId?: string | null;
+  channelName?: string | null;
+  preferredTopics?: string[];
+}): {
+  title: string;
+  topic: string;
+  seriesContext?: string;
+  seriesMeta?: { channelId: string | null; seriesTitle: string; partNumber: number; totalParts: number };
+  nextSeriesConfig?: AutopilotSeriesConfig;
+} {
+  const cfg = params.seriesConfig;
+  if (!cfg || !cfg.enabled) {
+    return {
+      title: params.channelName ? `Auto Scheduled (${params.channelName})` : 'Auto Scheduled Video',
+      topic: 'auto',
+    };
+  }
+
+  const totalParts = Math.max(2, Math.min(12, Math.round(Number(cfg.totalParts || 5))));
+  const rawPart = Math.max(1, Math.round(Number(cfg.currentPart || 1)));
+  const partNumber = ((rawPart - 1) % totalParts) + 1;
+  const isFinalPart = partNumber >= totalParts;
+  const nextPart = isFinalPart ? 1 : partNumber + 1;
+
+  const seriesTitle =
+    (cfg.seriesTitle || '').trim() ||
+    (params.preferredTopics && params.preferredTopics[0]) ||
+    `${params.niche} Chronicles`;
+
+  const previousRecap =
+    partNumber > 1 && typeof cfg.previousSummary === 'string' && cfg.previousSummary.trim()
+      ? `Previous episode recap (MUST continue directly from this without restarting): ${cfg.previousSummary.trim()}`
+      : partNumber === 1
+        ? 'This is Part 1 of a brand-new serialized story series. Introduce memorable named characters, an intriguing setting, and end with curiosity/cliffhanger for Part 2.'
+        : 'Continue seamlessly from the previous episode keeping the exact same characters and conflict.';
+
+  const endingRule = isFinalPart
+    ? `This is the FINAL Part ${partNumber} of ${totalParts}. Deliver a deeply satisfying, complete climax and emotional resolution.`
+    : `End Part ${partNumber} with a sharp unresolved turning point or cliffhanger leading straight into Part ${partNumber + 1} of ${totalParts}.`;
+
+  const seriesContext = `SERIES: "${seriesTitle}" — EPISODE ${partNumber} OF ${totalParts}. ${previousRecap} ${endingRule}`;
+
+  return {
+    title: `${seriesTitle} — Part ${partNumber}/${totalParts}`,
+    topic: partNumber === 1 ? seriesTitle : `${seriesTitle} (Part ${partNumber} of ${totalParts})`,
+    seriesContext,
+    seriesMeta: {
+      channelId: params.channelId ?? null,
+      seriesTitle,
+      partNumber,
+      totalParts,
+    },
+    nextSeriesConfig: {
+      enabled: true,
+      seriesTitle,
+      totalParts,
+      currentPart: nextPart,
+      previousSummary: isFinalPart ? null : cfg.previousSummary ?? null,
+    },
+  };
 }
 
 export function resolveAutomationHookStyle(
@@ -398,14 +478,39 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
               ? prefs.avoided_topics.map(String).filter(Boolean)
               : [];
 
+          const csVoiceCast = normalizeVoiceCastConfig(cs.voiceCast ?? prefs.voice_cast);
+          const csVisualMode = normalizeVisualMatchMode(
+            (cs.visualMode as string | undefined) || (prefs.visual_mode as string | undefined) || 'auto_hybrid'
+          );
+          const csVisualArtStyle = normalizeVisualArtStyle(
+            (cs.visualArtStyle as string | undefined) || (prefs.visual_art_style as string | undefined) || 'auto'
+          );
+          const csCharBible =
+            (typeof cs.characterBible === 'string' && cs.characterBible.trim())
+              ? cs.characterBible.trim()
+              : typeof prefs.character_bible === 'string' && prefs.character_bible.trim()
+                ? prefs.character_bible.trim()
+                : null;
+          const rawCsSeries =
+            cs.seriesConfig && typeof cs.seriesConfig === 'object'
+              ? cs.seriesConfig
+              : prefs.series_config && typeof prefs.series_config === 'object'
+                ? (prefs.series_config as AutopilotSeriesConfig)
+                : null;
+          const seriesPlan = buildAutopilotSeriesEpisodePlan({
+            seriesConfig: rawCsSeries,
+            niche: csNiche,
+            channelId: cs.channelId,
+            channelName: cs.channelName,
+            preferredTopics: csPreferredTopics,
+          });
+
           const { data: project, error: projErr } = await supabase
             .from('projects')
             .insert({
               user_id: schedule.user_id,
-              title: cs.channelName
-                ? `Auto Scheduled (${cs.channelName})`
-                : 'Auto Scheduled Video',
-              topic: 'auto',
+              title: seriesPlan.title,
+              topic: seriesPlan.topic,
               niche: csNiche,
               language: cs.language || schedule.language,
               audience_country: cs.audienceCountry || schedule.audience_country,
@@ -435,6 +540,12 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
                 scheduled_publish_time: null,
                 youtube_account_id: cs.channelId,
                 media_source_mode: 'all',
+                visual_mode: csVisualMode,
+                visual_art_style: csVisualArtStyle,
+                character_bible: csCharBible,
+                voice_cast: csVoiceCast,
+                series_context: seriesPlan.seriesContext ?? null,
+                series_autopilot_meta: seriesPlan.seriesMeta ?? null,
                 editing_pace: String(cs.editingPace || prefs.editing_pace || 'viral_fast'),
                 bgm_mood: String(cs.bgmMood || prefs.bgm_mood || 'auto'),
                 sfx_enabled: cs.sfxEnabled !== undefined ? Boolean(cs.sfxEnabled) : prefs.sfx_enabled !== false,
@@ -465,13 +576,18 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
             status: 'queued',
             current_stage: 'queued',
             progress: 0,
-            status_message: cs.channelName
-              ? `Scheduled by Cloud Autopilot for ${cs.channelName}`
-              : 'Scheduled by Cloud Autopilot',
+            status_message: seriesPlan.seriesMeta
+              ? `Autopilot Series: ${seriesPlan.seriesMeta.seriesTitle} (Part ${seriesPlan.seriesMeta.partNumber}/${seriesPlan.seriesMeta.totalParts})`
+              : cs.channelName
+                ? `Scheduled by Cloud Autopilot for ${cs.channelName}`
+                : 'Scheduled by Cloud Autopilot',
             max_retries: Number(prefs.max_retries || 3),
             idempotency_key: slotKey,
           });
 
+          if (seriesPlan.nextSeriesConfig) {
+            cs.seriesConfig = seriesPlan.nextSeriesConfig;
+          }
           cs.lastRunAt = nowIso;
           cs.nextRunAt = computeNextScheduledSlotIso({
             publishingTimes: cs.publishingTimes || schedule.publishing_times,
@@ -530,12 +646,33 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
         ? prefs.avoided_topics.map(String).filter(Boolean)
         : [];
 
+      const legacyVoiceCast = normalizeVoiceCastConfig(prefs.voice_cast);
+      const legacyVisualMode = normalizeVisualMatchMode(
+        (prefs.visual_mode as string | undefined) || 'auto_hybrid'
+      );
+      const legacyVisualArtStyle = normalizeVisualArtStyle(
+        (prefs.visual_art_style as string | undefined) || 'auto'
+      );
+      const legacyCharBible =
+        typeof prefs.character_bible === 'string' && prefs.character_bible.trim()
+          ? prefs.character_bible.trim()
+          : null;
+      const legacySeriesPlan = buildAutopilotSeriesEpisodePlan({
+        seriesConfig:
+          prefs.series_config && typeof prefs.series_config === 'object'
+            ? (prefs.series_config as AutopilotSeriesConfig)
+            : null,
+        niche: schedule.niche,
+        channelId: targetChannelId ?? null,
+        preferredTopics: legacyPreferredTopics,
+      });
+
       const { data: project, error: projErr } = await supabase
         .from('projects')
         .insert({
           user_id: schedule.user_id,
-          title: 'Auto Scheduled Video',
-          topic: 'auto',
+          title: legacySeriesPlan.title,
+          topic: legacySeriesPlan.topic,
           niche: schedule.niche,
           language: schedule.language,
           audience_country: schedule.audience_country,
@@ -563,6 +700,12 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
             scheduled_publish_time: null,
             youtube_account_id: targetChannelId || null,
             media_source_mode: 'all',
+            visual_mode: legacyVisualMode,
+            visual_art_style: legacyVisualArtStyle,
+            character_bible: legacyCharBible,
+            voice_cast: legacyVoiceCast,
+            series_context: legacySeriesPlan.seriesContext ?? null,
+            series_autopilot_meta: legacySeriesPlan.seriesMeta ?? null,
             editing_pace: String(prefs.editing_pace || 'viral_fast'),
             bgm_mood: String(prefs.bgm_mood || 'auto'),
             sfx_enabled: prefs.sfx_enabled !== false,
@@ -593,7 +736,9 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
         status: 'queued',
         current_stage: 'queued',
         progress: 0,
-        status_message: 'Scheduled by Cloud Autopilot',
+        status_message: legacySeriesPlan.seriesMeta
+          ? `Autopilot Series: ${legacySeriesPlan.seriesMeta.seriesTitle} (Part ${legacySeriesPlan.seriesMeta.partNumber}/${legacySeriesPlan.seriesMeta.totalParts})`
+          : 'Scheduled by Cloud Autopilot',
         max_retries: Number(prefs.max_retries || 3),
         idempotency_key: slotKey,
       });
@@ -604,9 +749,12 @@ export async function runSchedulerTick(): Promise<{ enqueued: number; skipped: n
         timezone: schedule.timezone,
         now,
       });
+      const updatedLegacyPrefs = legacySeriesPlan.nextSeriesConfig
+        ? { ...prefs, series_config: legacySeriesPlan.nextSeriesConfig }
+        : prefs;
       await supabase
         .from('schedules')
-        .update({ last_run_at: nowIso, next_run_at: nextRunAt })
+        .update({ last_run_at: nowIso, next_run_at: nextRunAt, preferences: updatedLegacyPrefs })
         .eq('id', schedule.id);
 
       enqueued++;

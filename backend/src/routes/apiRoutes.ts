@@ -684,6 +684,7 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
       hookStyle: z.enum(['viral_retention', 'story_arc', 'standard']).default('viral_retention'),
       hookBannerEnabled: z.boolean().default(true),
       characterBible: z.string().max(400).nullable().optional(),
+      seriesContext: z.string().max(1200).nullable().optional(),
       watermarkEnabled: z.boolean().default(true),
       watermarkText: z.string().max(48).nullable().optional(),
       watermarkPosition: z
@@ -809,6 +810,7 @@ apiRouter.post('/projects', sensitiveRateLimiter, async (req: AuthenticatedReque
           script_mode: isCustomScript ? 'custom' : 'ai',
           custom_script: isCustomScript ? trimmedCustomScript : null,
           character_bible: body.characterBible?.trim() || null,
+          series_context: body.seriesContext?.trim() || null,
           watermark_enabled: body.watermarkEnabled,
           watermark_text: body.watermarkText?.trim() || 'Yashora Reel Generator',
           watermark_position: body.watermarkPosition,

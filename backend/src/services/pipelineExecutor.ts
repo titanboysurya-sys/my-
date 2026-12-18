@@ -74,6 +74,7 @@ import {
   generateSceneImageWithGemini,
   normalizeVisualArtStyle,
   normalizeVisualMatchMode,
+  resolveAutoCharacterBible,
   verifySceneThumbnailsWithGeminiVision,
 } from './geminiVisualService.js';
 import {
@@ -405,6 +406,12 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
       subtitle_script_mode?: string;
       keyword_emphasis?: boolean;
       series_context?: string | null;
+      series_autopilot_meta?: {
+        channelId?: string | null;
+        partNumber?: number;
+        totalParts?: number;
+        seriesTitle?: string;
+      } | null;
       strict_script_gate?: boolean;
       require_script_approval?: boolean;
       preferred_topics?: string[];
@@ -435,7 +442,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
     const hookBannerEnabled = uploadCfgTop.hook_banner !== false;
     const strictScriptGate = uploadCfgTop.strict_script_gate !== false;
     const requireScriptApproval = Boolean(uploadCfgTop.require_script_approval);
-    const characterBible =
+    let characterBible =
       typeof uploadCfgTop.character_bible === 'string' && uploadCfgTop.character_bible.trim()
         ? uploadCfgTop.character_bible.trim()
         : null;
@@ -816,6 +823,49 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
               : `Verified ${generated.wordCount}-word script (${verification.confidenceScore}% confidence) for "${generated.titleIdea}".`,
         });
 
+        // Persist scheduled multi-part series recap back onto schedules so the next Autopilot slot continues seamlessly
+        const seriesMeta = uploadCfgTop.series_autopilot_meta as
+          | { channelId?: string | null; partNumber?: number; totalParts?: number; seriesTitle?: string }
+          | undefined;
+        if (seriesMeta && typeof seriesMeta.partNumber === 'number') {
+          try {
+            const { data: schedRow } = await supabase
+              .from('schedules')
+              .select('id, preferences')
+              .eq('user_id', job.user_id)
+              .maybeSingle();
+            if (schedRow) {
+              const sPrefs = { ...((schedRow.preferences || {}) as Record<string, unknown>) };
+              const cleanRecap = (sanitizeSpokenNarration(generated.narrationText) || generated.narrationText)
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 260);
+              const summaryEntry = `Part ${seriesMeta.partNumber} (${generated.titleIdea}): ${cleanRecap}`;
+              if (seriesMeta.channelId && Array.isArray(sPrefs.channel_schedules)) {
+                sPrefs.channel_schedules = (sPrefs.channel_schedules as Array<Record<string, unknown>>).map((cs) => {
+                  if (cs?.channelId !== seriesMeta.channelId) return cs;
+                  const existingSeries = (cs.seriesConfig || {}) as Record<string, unknown>;
+                  return {
+                    ...cs,
+                    seriesConfig: {
+                      ...existingSeries,
+                      previousSummary: summaryEntry,
+                    },
+                  };
+                });
+              } else if (sPrefs.series_config && typeof sPrefs.series_config === 'object') {
+                sPrefs.series_config = {
+                  ...(sPrefs.series_config as Record<string, unknown>),
+                  previousSummary: summaryEntry,
+                };
+              }
+              await supabase.from('schedules').update({ preferences: sPrefs }).eq('id', schedRow.id);
+            }
+          } catch {
+            // Non-fatal: continuity recap persistence is best-effort
+          }
+        }
+
         // Hard pre-video gate: never proceed to scenes, media, TTS, or video render if unverified or awaiting user approval!
         if (!gateDecision.canProceedToVideo) {
           await updateJobStage(
@@ -828,6 +878,40 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
           );
           return;
         }
+      }
+    }
+
+    // Auto-derive a Character & Environment Visual Continuity Lock when generating AI images or story/cartoon scenes
+    const wantsStoryContinuityLock =
+      visualMode === 'ai_images' ||
+      isMultiSpeakerActive ||
+      /cartoon|story|stories|history|horror|spiritual|kids|anime|documentary/i.test(
+        `${project.niche} ${project.content_style || ''}`
+      );
+    if (!characterBible && wantsStoryContinuityLock && latestScript) {
+      const scriptExcerpt =
+        sanitizeSpokenNarration(latestScript.narration_text || latestScript.script_text || '') ||
+        latestScript.narration_text ||
+        '';
+      characterBible = await resolveAutoCharacterBible({
+        existingBible: characterBible,
+        topic: resolvedTopic,
+        niche: project.niche,
+        narrationSample: scriptExcerpt,
+        visualArtStyle,
+        speakerNames: isMultiSpeakerActive && voiceCast ? voiceCast.members.map((m) => m.speaker) : undefined,
+        aiGenerateJson: ai.generateJson.bind(ai),
+      });
+      if (characterBible) {
+        await supabase
+          .from('projects')
+          .update({
+            upload_config: {
+              ...(project.upload_config || {}),
+              character_bible: characterBible,
+            },
+          })
+          .eq('id', project.id);
       }
     }
 
@@ -1034,22 +1118,30 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
         `Generating custom AI artwork for ${pendingSearchTasks.length} scenes (${visualArtStyle})`,
         completedStages
       );
+      let prevAiSceneDesc: string | null = null;
       for (let b = 0; b < pendingSearchTasks.length; b += 2) {
         const batch = pendingSearchTasks.slice(b, b + 2);
+        const batchAnchorDesc: string | null = prevAiSceneDesc;
         const generated = await Promise.all(
-          batch.map(async (item) => {
+          batch.map(async (item, batchIdx) => {
             if (item.searchInput.customMediaUrl) return { item, aiRes: null };
+            const priorVisual: string | null =
+              batchIdx === 0
+                ? batchAnchorDesc
+                : (batch[batchIdx - 1]?.scene.visual_description as string | null) || batchAnchorDesc;
             const aiRes = await generateSceneImageWithGemini({
               userId: job.user_id,
               projectId: project.id,
               sceneId: item.scene.id,
               sceneNumber: item.scene.scene_number,
+              totalScenes: pendingSearchTasks.length,
               sceneDescription: item.scene.visual_description || item.scene.primary_keyword || item.scene.narration,
               narration: item.scene.narration,
               topic: resolvedTopic,
               niche: project.niche,
               visualArtStyle,
               characterBible,
+              previousSceneVisual: priorVisual,
               format: project.format,
               workDir,
             }).catch(() => null);
@@ -1060,6 +1152,7 @@ export async function executeVideoJob(job: VideoJobRow): Promise<void> {
           if (aiRes) {
             usedExternalIds.add(aiRes.candidate.externalId);
             pendingDownloads.push({ scene: item.scene, candidate: aiRes.candidate });
+            prevAiSceneDesc = (item.scene.visual_description || item.scene.narration) as string;
           } else {
             remainingSearchTasks.push(item);
           }

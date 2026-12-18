@@ -502,26 +502,6 @@ const SPEAKER_LINE_REGEX =
 const BRACKETED_STAGE_DIRECTIVE_REGEX =
   /^\s*\[(?:visual|scene|camera|shot|b-?roll|footage|sfx|music|bgm|transition|overlay|note|direction)[^\]]*\]\s*$/i;
 
-const PAREN_EMOTION_TO_CUE: Record<string, string> = {
-  whisper: '[whispering]',
-  whispering: '[whispering]',
-  whispers: '[whispering]',
-  laugh: '[laughs]',
-  laughing: '[laughs]',
-  laughs: '[laughs]',
-  sigh: '[sigh]',
-  sighing: '[sigh]',
-  gasp: '[gasp]',
-  gasping: '[gasp]',
-  scared: '[whispering]',
-  afraid: '[whispering]',
-  excited: '[excited]',
-  sad: '[sad]',
-  crying: '[sad]',
-  angry: '[dramatic]',
-  serious: '[serious]',
-};
-
 /**
  * Parses a multi-character story script into ordered dialogue turns, mapping each speaker
  * to their locked VoiceCastMember, stripping visual/camera cues, and merging consecutive
@@ -567,12 +547,10 @@ export function parseMultiSpeakerDialogueTurns(
     if (isNonSpokenInstructionLine(trimmed)) continue;
 
     let lineBody = trimmed;
-    let inlineEmotionPrefix = '';
 
     const speakerMatch = trimmed.match(SPEAKER_LINE_REGEX);
     if (speakerMatch) {
       const candidateLabel = speakerMatch[1].trim();
-      const parenHint = (speakerMatch[2] || '').trim().toLowerCase();
       const restOfLine = speakerMatch[3].trim();
 
       // Skip production directives like "Visual: ...", "Instruction: ...", "निर्देश: ...", "Scene 1: ..."
@@ -583,20 +561,13 @@ export function parseMultiSpeakerDialogueTurns(
       activeSpeakerLabel = candidateLabel;
       activeMember = resolveCastMemberForSpeaker(candidateLabel, cast);
       lineBody = restOfLine;
-
-      if (parenHint) {
-        for (const [key, cue] of Object.entries(PAREN_EMOTION_TO_CUE)) {
-          if (parenHint.includes(key)) {
-            inlineEmotionPrefix = `${cue} `;
-            break;
-          }
-        }
-      }
     }
 
     if (!lineBody || isNonSpokenInstructionLine(lineBody)) continue;
 
-    const expressive = prepareExpressiveTtsText(`${inlineEmotionPrefix}${lineBody}`);
+    // Never prepend English bracket tags ([whispering], [sad], [dramatic], etc.) to spoken dialogue —
+    // Gemini TTS often speaks those tags aloud verbatim. Role voices + FFmpeg shaping carry tone cleanly.
+    const expressive = prepareExpressiveTtsText(lineBody);
     const cleanSub = sanitizeSubtitleDisplayText(lineBody);
     if (!expressive && !cleanSub) continue;
 
@@ -741,53 +712,16 @@ export function assignSpeakerColorsToScenes<T extends { subtitleText: string; sp
 }
 
 /**
- * Builds role-aware Gemini TTS vocal direction prompt so a Child sounds genuinely like a child,
- * an Elder sounds warm and seasoned, a Villain sounds dark/ominous, and the Narrator contrasts
- * cleanly from dialogue characters.
+ * Returns pure spoken character text untouched (ZERO prepended English direction sentences).
+ * Prepending "Say in a..." causes TTS models to speak the English instruction aloud.
+ * Distinct character voices are achieved purely via prebuilt voiceId selection + FFmpeg timbre filters.
  */
 export function buildRoleVocalDirectionPrompt(
-  roleType: SpeakerRoleType,
-  mood: VoiceMoodPreset,
+  _roleType: SpeakerRoleType,
+  _mood: VoiceMoodPreset,
   spokenText: string
 ): string {
-  const clean = spokenText.trim();
-  if (!clean) return '';
-
-  const moodHint =
-    mood === 'energetic'
-      ? 'with lively, punchy energy'
-      : mood === 'emotional'
-        ? 'with deep, heartfelt warmth and emotion'
-        : mood === 'suspense'
-          ? 'with hushed, gripping suspenseful drama'
-          : mood === 'spiritual'
-            ? 'with calm, serene, soulful reverence'
-            : mood === 'cinematic'
-              ? 'with authoritative, rich cinematic presence'
-              : mood === 'casual'
-                ? 'in a relaxed, natural conversational tone'
-                : '';
-
-  switch (roleType) {
-    case 'child':
-      return `Say in a bright, innocent, expressive young child's voice${moodHint ? ` ${moodHint}` : ''}: ${clean}`;
-    case 'elder':
-      return `Say in a warm, wise, slightly raspy elderly grandparent voice${moodHint ? ` ${moodHint}` : ''}: ${clean}`;
-    case 'villain':
-      return `Say in a dark, ominous, menacing dramatic voice${moodHint ? ` ${moodHint}` : ''}: ${clean}`;
-    case 'narrator':
-      return `Say as a captivating story narrator${moodHint ? ` ${moodHint}` : ' with clear cinematic pacing'}: ${clean}`;
-    case 'female':
-      return moodHint
-        ? `Say in a natural, expressive female character dialogue voice ${moodHint}: ${clean}`
-        : `Say in a natural, expressive conversational female dialogue voice: ${clean}`;
-    case 'male':
-      return moodHint
-        ? `Say in a natural, expressive male character dialogue voice ${moodHint}: ${clean}`
-        : `Say in a natural, expressive conversational male dialogue voice: ${clean}`;
-    default:
-      return clean;
-  }
+  return spokenText.trim();
 }
 
 /**
@@ -973,7 +907,7 @@ export function buildMultiSpeakerScriptPromptInstructions(cast: VoiceCastConfig)
     '- Every single spoken line MUST begin with one of the exact speaker names above followed by a colon (:).',
     '- Let the Narrator set the scene/tension and let characters speak directly to each other in crisp, natural conversational lines.',
     '- NEVER include instructions about how/when to switch voices (NO "(ladies voice)", NO "(boy voice)", NO "(आवाज़ बदलें)"), NO [Visual: ...], NO (camera zoom), NO editing/timing notes inside the dialogue script — write ONLY the pure spoken words!',
-    '- Expressive emojis (😂😱🔥😢) and concise vocal cues ([laughs], [whispering], [gasp], [sigh]) are welcome inside dialogue where natural.',
+    '- NEVER include bracketed English tags ([laughs], [whispering], [gasp], [sigh], [pause], [sad]) or parenthetical cues inside dialogue — write pure spoken words only so TTS never reads tags aloud.',
     '- Keep the EXACT same character names across every part/episode of this series so their voices stay 100% consistent.',
   ].join('\n');
 }

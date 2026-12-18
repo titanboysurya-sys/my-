@@ -26,7 +26,7 @@ const FALLBACK_VOICEOVER_HEADING_REGEX =
  * keywords that indicate a parenthetical `( ... )` is an instruction rather than dialogue.
  */
 const PAREN_ENGLISH_STAGE_OR_VOICE_REGEX =
-  /\b(?:scene|visual|camera|shot|cut|zoom|pan|fade|sfx|sound|music|bgm|pause|beat|laugh|sigh|gasp|whisper|tone|voice|voiceover|vo|overlay|text|caption|banner|b-roll|broll|transition|footage|clip|flash|boom|whoosh|dramatic|energetic|slow|slowly|fast|second|sec|ladies|lady|gents|gentleman|male|female|boy|girl|child|kid|elder|narrator|speaker|character|switch|change|instruction|direction|editing|edit|show|display|play|insert|in\s+hindi|in\s+english|hinglish)\b/i;
+  /\b(?:scene|visual|camera|shot|cut|zoom|pan|fade|sfx|sound|music|bgm|pause|beat|laugh|sigh|gasp|whisper|tone|voice|voiceover|vo|overlay|text|caption|banner|b-roll|broll|transition|footage|clip|flash|boom|whoosh|dramatic|dramatically|energetic|slow|slowly|fast|second|sec|ladies|lady|gents|gentleman|male|female|boy|girl|child|kid|elder|narrator|speaker|character|switch|change|instruction|direction|editing|edit|show|display|play|insert|in\s+hindi|in\s+english|hinglish|sad|sadly|angry|angrily|happy|happily|emotional|emotionally|soft|softly|calm|calmly|serious|seriously|scared|afraid|crying|cry|excited|excitedly|nervous|shocked|fear|fearful|gentle|gently|loud|loudly|quiet|quietly|tense|warmly|cheerful|cheerfully|ominous)\b/i;
 
 const PAREN_INDIC_OR_HINGLISH_STAGE_REGEX =
   /(?:आवाज़|आवाज|वॉइस|awaz|aawaz|बदल|लेडीज|लेडीज़|महिला|औरत|जेंट्स|पुरुष|लड़का|लड़के|लड़की|बच्चा|बच्चे|बच्ची|पति|पत्नी|कथावाचक|सूत्रधार|दृश्य|विजुअल|वीडियो|कैमरा|शॉट|ज़ूम|जूम|निर्देश|इंस्ट्रक्शन|संगीत|म्यूजिक|बैकग्राउंड|साउंड|इफेक्ट|बोलें|बोले|कहें|दिखाएं|दिखाना|लगाएं|चलाएं|रुकें|धीरे|तेज़|तेज|गंभीर|रोते|हंसते|डरते|डरावनी|दुखी|भावुक|ladka|ladke|ladki|mahila|aurat|baccha|bacha|pati|patni|drishya|nirdesh|dikhaye|bolen|badlen)/i;
@@ -258,60 +258,17 @@ export function sanitizeSpokenNarration(rawText: string): string {
     .trim();
 }
 
-const VOCAL_CUE_CANONICAL_MAP: Record<string, string> = {
-  laugh: '[laughs]',
-  laughs: '[laughs]',
-  laughing: '[laughs]',
-  chuckle: '[chuckle]',
-  chuckles: '[chuckle]',
-  sigh: '[sigh]',
-  sighs: '[sigh]',
-  sighing: '[sigh]',
-  gasp: '[gasp]',
-  gasps: '[gasp]',
-  whisper: '[whispering]',
-  whispers: '[whispering]',
-  whispering: '[whispering]',
-  pause: '[short pause]',
-  'short pause': '[short pause]',
-  beat: '[short pause]',
-  excited: '[excited]',
-  sad: '[sad]',
-  dramatic: '[dramatic]',
-  serious: '[serious]',
-};
-
 /**
- * Prepares expressive voiceover text for Gemini TTS:
- * - Strips all visual/camera/editing/voice-switch directives, timestamps, and speaker headers.
- * - Preserves Unicode emojis (e.g. 😂, 😱, 😢, 🔥) so Gemini's native audio model blends
- *   natural human emotion into the voice.
- * - Preserves and normalizes safe vocal performance tags (e.g. [laughs], (sigh), (whisper),
- *   [pause]) into Gemini-native inline vocal cues without letting visual cues leak through.
+ * Prepares clean voiceover text for TTS synthesis:
+ * - Strictly strips ALL visual/camera/editing/voice-switch directives, timestamps, speaker headers,
+ *   and ALL bracketed/parenthetical English stage or vocal cue tags (e.g. [laughs], [whispering],
+ *   [short pause], [sad], [dramatic], (pause)) so TTS models NEVER speak extra English words aloud.
+ * - Note: generateWithGeminiTts and generateWithElevenLabs additionally strip Unicode emoji
+ *   pictographs right before synthesis so emoji names are never verbalized either.
  */
 export function prepareExpressiveTtsText(rawText: string): string {
   if (!rawText) return '';
-
-  // Temporarily protect whitelisted vocal emotion cues (both [cue] and (cue)) using unique tokens
-  // that survive sanitizeSpokenNarration, then restore them in canonical Gemini TTS tag syntax.
-  const preservedTags: string[] = [];
-  const withProtectedCues = rawText.replace(
-    /[\[(]\s*(laughs?|laughing|chuckles?|sighs?|sighing|gasps?|whispers?|whispering|short\s+pause|pause|beat|excited|sad|dramatic|serious)\s*[\])]/gi,
-    (_full, inner: string) => {
-      const normalizedKey = inner.trim().toLowerCase().replace(/\s+/g, ' ');
-      const canonical = VOCAL_CUE_CANONICAL_MAP[normalizedKey];
-      if (!canonical) return ' ';
-      const idx = preservedTags.push(canonical) - 1;
-      return ` \uE000VOCALCUE${idx}\uE001 `;
-    }
-  );
-
-  const sanitized = sanitizeSpokenNarration(withProtectedCues);
-  return sanitized
-    .replace(/\uE000VOCALCUE(\d+)\uE001/g, (_m, idxStr: string) => preservedTags[Number(idxStr)] || '')
-    .replace(/\s+([,.;:!?।])/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return sanitizeSpokenNarration(rawText);
 }
 
 /**

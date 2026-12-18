@@ -68,6 +68,93 @@ export function normalizeVisualArtStyle(raw?: string | null): VisualArtStyle {
 }
 
 /**
+ * Produces a concise deterministic fallback Character & Environment Continuity Bible when
+ * a Story/Cartoon/Historical/AI-Images video doesn't already have an explicit Character Bible.
+ */
+export function buildFallbackCharacterBible(params: {
+  topic?: string;
+  niche?: string;
+  visualArtStyle?: VisualArtStyle;
+  firstSceneDescription?: string;
+  speakerNames?: string[];
+}): string {
+  const style = normalizeVisualArtStyle(params.visualArtStyle);
+  const styleTone =
+    style === '3d_pixar'
+      ? '3D Pixar-style expressive animated characters with warm rim lighting'
+      : style === 'anime_studio'
+        ? 'consistent modern anime character linework, uniform eye & outfit design'
+        : style === 'dark_horror'
+          ? 'moody dark atmospheric moonlight palette, period shadows'
+          : style === 'vintage_documentary'
+            ? 'period-authentic historical clothing, warm 35mm film grain'
+            : style === 'spiritual_divine'
+              ? 'luminous golden temple aura, traditional serene attire'
+              : 'consistent protagonist face, hair, and signature outfit across every shot';
+
+  const castPart =
+    params.speakerNames && params.speakerNames.length > 0
+      ? `Cast: ${params.speakerNames.slice(0, 4).join(', ')}. `
+      : '';
+  const anchor = (params.firstSceneDescription || params.topic || 'story subject')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+
+  return `${castPart}${styleTone}. Continuity anchor from scene 1 (${params.niche || 'Story'}): ${anchor}`.slice(
+    0,
+    320
+  );
+}
+
+/**
+ * Generates or locks a consistent Character & Environment Visual Bible from the story/script
+ * using the user's AI client so every generated AI scene keeps the exact same hero look, clothes, and palette.
+ */
+export async function resolveAutoCharacterBible(params: {
+  existingBible?: string | null;
+  topic: string;
+  niche: string;
+  narrationSample: string;
+  visualArtStyle?: VisualArtStyle;
+  speakerNames?: string[];
+  aiGenerateJson?: <T>(systemPrompt: string, userPrompt: string, options?: { maxOutputTokens?: number }) => Promise<T>;
+}): Promise<string | null> {
+  const existing = (params.existingBible || '').trim();
+  if (existing) return existing.slice(0, 400);
+
+  if (params.aiGenerateJson) {
+    try {
+      const res = await params.aiGenerateJson<{ characterBible?: string }>(
+        'You define a strict visual continuity lock (28-55 English words) for multi-scene AI video artwork. Describe exact recurring character faces, ages, hair, signature outfit colors, and recurring environment lighting/palette so every scene looks like the same film. Return JSON {"characterBible":"..."} only.',
+        JSON.stringify({
+          topic: params.topic.slice(0, 140),
+          niche: params.niche,
+          artStyle: normalizeVisualArtStyle(params.visualArtStyle),
+          speakers: (params.speakerNames || []).slice(0, 4),
+          storyExcerpt: params.narrationSample.slice(0, 500),
+        }),
+        { maxOutputTokens: 220 }
+      );
+      const locked = (res?.characterBible || '').replace(/\s+/g, ' ').trim();
+      if (locked.length >= 20) {
+        return locked.slice(0, 400);
+      }
+    } catch {
+      // Fall back to deterministic lock
+    }
+  }
+
+  return buildFallbackCharacterBible({
+    topic: params.topic,
+    niche: params.niche,
+    visualArtStyle: params.visualArtStyle,
+    firstSceneDescription: params.narrationSample.slice(0, 120),
+    speakerNames: params.speakerNames,
+  });
+}
+
+/**
  * Produces a unified art-direction + character-consistency anchor so every AI-generated
  * scene frame in a video looks like it belongs to the exact same film/series.
  */
@@ -78,15 +165,18 @@ export function buildSceneImagePrompt(params: {
   niche?: string;
   visualArtStyle?: VisualArtStyle;
   characterBible?: string | null;
+  sceneNumber?: number;
+  totalScenes?: number;
+  previousSceneVisual?: string | null;
   format: '9:16' | '16:9' | '1:1';
 }): string {
   const style = normalizeVisualArtStyle(params.visualArtStyle);
   const aspectHint =
     params.format === '9:16'
-      ? 'vertical 9:16 portrait composition, subject centered with dramatic headroom'
+      ? 'vertical 9:16 portrait composition, subject centered with clean breathing room for subtle slow motion pan/zoom'
       : params.format === '1:1'
         ? 'square 1:1 balanced cinematic composition'
-        : 'widescreen 16:9 cinematic film frame';
+        : 'widescreen 16:9 cinematic film frame with smooth depth layering';
 
   let styleDirective = '';
   switch (style) {
@@ -133,14 +223,24 @@ export function buildSceneImagePrompt(params: {
   const parts: string[] = [
     `Create a single clean visual scene depicting: ${params.sceneDescription.trim()}.`,
   ];
+  if (typeof params.sceneNumber === 'number' && typeof params.totalScenes === 'number') {
+    parts.push(`Sequence: Scene ${params.sceneNumber} of ${params.totalScenes}.`);
+  }
   if (params.characterBible && params.characterBible.trim()) {
-    parts.push(`Character & Visual Continuity Lock (MUST match identically): ${params.characterBible.trim()}.`);
+    parts.push(
+      `Character & Visual Continuity Lock (KEEP IDENTICAL face, clothing, hair, palette across all scenes): ${params.characterBible.trim()}.`
+    );
+  }
+  if (params.previousSceneVisual && params.previousSceneVisual.trim()) {
+    parts.push(
+      `Flow seamlessly from prior frame (${params.previousSceneVisual.trim().slice(0, 120)}) maintaining uniform lighting and world continuity.`
+    );
   }
   parts.push(`Art Style: ${styleDirective}.`);
   parts.push(`Framing: ${aspectHint}.`);
   parts.push('STRICT RULE: Zero text, zero captions, zero watermarks, zero logos, zero split-screen frames.');
 
-  return parts.join(' ').slice(0, 1100);
+  return parts.join(' ').slice(0, 1250);
 }
 
 const GEMINI_IMAGE_MODEL_FALLBACKS = [
@@ -165,12 +265,14 @@ export async function generateSceneImageWithGemini(params: {
   projectId: string;
   sceneId: string;
   sceneNumber: number;
+  totalScenes?: number;
   sceneDescription: string;
   narration?: string;
   topic?: string;
   niche?: string;
   visualArtStyle?: VisualArtStyle;
   characterBible?: string | null;
+  previousSceneVisual?: string | null;
   format: '9:16' | '16:9' | '1:1';
   workDir?: string;
 }): Promise<{
@@ -193,6 +295,9 @@ export async function generateSceneImageWithGemini(params: {
     niche: params.niche,
     visualArtStyle: params.visualArtStyle,
     characterBible: params.characterBible,
+    sceneNumber: params.sceneNumber,
+    totalScenes: params.totalScenes,
+    previousSceneVisual: params.previousSceneVisual,
     format: params.format,
   });
 
